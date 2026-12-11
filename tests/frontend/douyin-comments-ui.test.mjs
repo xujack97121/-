@@ -104,7 +104,7 @@ try {
   assert.deepEqual(await page.locator(".tabs button").allTextContents(), ["视频评论"]);
   assert.equal(await page.locator(".comment-note-card").count(), 0, "New Douyin account has no fake or migrated XHS comments");
   assert.equal(await page.getByLabel("评论采集视频链接").inputValue(), "");
-  assert.equal(await page.locator(".notes-table").count(), 0, "Unsupported panels are not mounted");
+  assert.equal(await page.locator(".note-gallery").count(), 0, "Unsupported panels are not mounted");
   assert.equal(await page.getByRole("button", { name: "返回抖音首页" }).count(), 1);
   assert.match(await page.locator(".brand-lockup strong").textContent(), /抖音/);
   await page.getByLabel("评论采集视频链接").fill("https://www.xiaohongshu.com/explore/test");

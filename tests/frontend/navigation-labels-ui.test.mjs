@@ -12,7 +12,7 @@ try {
   const nav = page.getByRole("navigation", { name: "采集模块" });
   const search = () => nav.getByRole("button", { name: "搜索笔记", exact: true }).click();
   const menu = page.locator(".context-menu");
-  const openMenu = () => page.locator(".notes-table").first().locator("tbody tr").first().click({ button: "right" });
+  const openMenu = () => page.locator(".note-gallery").first().locator(".note-preview-card").first().click({ button: "right" });
   await openMenu();
   assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [
     "全选", "取消选择", "添加此条到笔记评论", "添加勾选到笔记评论", "添加此条到自动化", "添加勾选到自动化",
@@ -25,8 +25,8 @@ try {
   await page.getByText("自动化任务", { exact: true }).waitFor();
   await page.getByText("已把 1 条笔记加入自动化任务列表。", { exact: true }).waitFor();
   await search();
-  await page.locator(".notes-table").first().locator("tbody input[type=checkbox]").nth(0).check();
-  await page.locator(".notes-table").first().locator("tbody input[type=checkbox]").nth(1).check();
+  await page.locator(".note-gallery").first().getByRole("checkbox").nth(0).check();
+  await page.locator(".note-gallery").first().getByRole("checkbox").nth(1).check();
   await openMenu();
   await menu.getByRole("menuitem", { name: "添加勾选到自动化", exact: true }).click();
   await page.getByText("已把 2 条笔记加入自动化任务列表。", { exact: true }).waitFor();

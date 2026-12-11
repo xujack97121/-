@@ -61,6 +61,8 @@ const directMessages = Object.freeze({
 });
 
 const creators = Object.freeze({
+  setPaneBounds: (accountId, bounds) => ipcRenderer.send("creators:pane-bounds", { accountId, bounds }),
+  paneBack: (accountId) => ipcRenderer.invoke("creators:pane-back", accountId),
   search: (accountId, query) => ipcRenderer.invoke("creators:search", { accountId, query }),
   stop: (accountId) => ipcRenderer.invoke("creators:stop", { accountId }),
   getState: (accountId) => ipcRenderer.invoke("creators:state", { accountId }),
@@ -74,9 +76,18 @@ contextBridge.exposeInMainWorld("collectorDesktop", {
   isDesktop: true,
   accounts,
   ai,
+  imageModel: Object.freeze({
+    getSettings: () => ipcRenderer.invoke("image-model:get-settings"),
+    saveSettings: (settings) => ipcRenderer.invoke("image-model:save-settings", settings),
+    listModels: () => ipcRenderer.invoke("image-model:list-models"),
+  }),
   updates,
   directMessages,
   creators,
+  noteClone: Object.freeze({
+    detail: (accountId, note) => ipcRenderer.invoke("note-clone:detail", { accountId, note }),
+    export: (accountId, draft) => ipcRenderer.invoke("note-clone:export", { accountId, draft }),
+  }),
   listAccounts: accounts.list,
   addAccount: accounts.add,
   createAccount: accounts.add,

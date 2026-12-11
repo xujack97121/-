@@ -113,10 +113,10 @@ try {
   assert.equal(await page.getByRole("button", { name: "关闭设置", exact: true }).evaluate((element) => element === document.activeElement), true);
   await page.keyboard.press("Shift+Tab");
   assert.equal(await page.getByRole("button", { name: "保存设置", exact: true }).evaluate((element) => element === document.activeElement), true);
-  await page.getByRole("tab", { name: "AI 服务", exact: true }).focus();
+  await page.getByRole("tab", { name: "LLM 文案模型", exact: true }).focus();
   await page.keyboard.press("ArrowLeft");
   assert.equal(await page.getByRole("tab", { name: "通用", exact: true }).getAttribute("aria-selected"), "true");
-  await page.getByRole("tab", { name: "AI 服务", exact: true }).click();
+  await page.getByRole("tab", { name: "LLM 文案模型", exact: true }).click();
   await page.getByRole("button", { name: "更换 Key", exact: true }).click();
   await page.getByLabel("API Key", { exact: true }).fill("test-replacement-key");
   await page.getByRole("button", { name: "保存设置", exact: true }).click();

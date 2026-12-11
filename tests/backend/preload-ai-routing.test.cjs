@@ -62,6 +62,10 @@ async function main() {
     { baseUrl: "https://api.example.com/v1", model: "model-a", apiKey: "secret" },
   );
   await expectInvoke(() => exposedApi.ai.listModels(), "ai:list-models", undefined);
+  assert.equal(Object.isFrozen(exposedApi.imageModel), true);
+  await expectInvoke(() => exposedApi.imageModel.getSettings(), "image-model:get-settings", undefined);
+  await expectInvoke(() => exposedApi.imageModel.saveSettings({ model: 'image-model' }), "image-model:save-settings", { model: 'image-model' });
+  await expectInvoke(() => exposedApi.imageModel.listModels(), "image-model:list-models", undefined);
   await expectInvoke(() => exposedApi.ai.testConnection(), "ai:test-connection", undefined);
   const request = {
     requestId: "request-a",

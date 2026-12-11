@@ -24,6 +24,11 @@ const missingLikesResult = normalizeCapture("https://edith.xiaohongshu.com/api/s
 assert.equal(missingLikesResult.notes[0].likes, null);
 assert.equal(missingLikesResult.notes[1].likes, 0);
 
+const preview = normalizeCapture('/search/notes', [{ id: 'cover-test', note_card: { title: '原图预览', user: { nickname: '作者' },
+  cover: { info_list: [{ url: 'https://outside.example/ignored' }, { url: 'http://fixture.xhscdn.com/thumb.jpg' }] }, image_list: [{ url: 'https://fixture.xhscdn.com/full.jpg' }] } }]).notes[0];
+assert.equal(preview.coverUrl, 'https://fixture.xhscdn.com/thumb.jpg');
+assert.deepEqual(preview.images, ['https://fixture.xhscdn.com/full.jpg']);
+
 const inferredTimeId = "6a47919900000000160277c9";
 const inferredTimeResult = normalizeCapture("https://edith.xiaohongshu.com/api/sns/web/v1/search/notes", {
   data: { items: [{ id: inferredTimeId, note_card: { display_title: "缺少发布时间的搜索结果", type: "normal", user: { nickname: "作者" }, interact_info: { liked_count: "101" } } }] },

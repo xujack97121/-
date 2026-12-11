@@ -89,15 +89,18 @@ function noteLinkFromNode(node, card, sourceUrl, id) {
 function noteFromNode(node, sourceUrl) {
   const card = node.note_card || node.noteCard || node.note || node;
   if (!card || typeof card !== "object") return null;
-  const id = asText(card.note_id || card.noteId || (node.note_card || node.noteCard ? node.id : ""));
+  const id = asText(card.note_id || card.noteId || (node.note_card || node.noteCard || (sourceUrl.includes('/user_posted') && card.cover) ? node.id : ""));
   const title = asText(card.display_title || card.displayTitle || card.title || card.desc).trim();
   const user = card.user || card.author || node.user || node.author;
   if (!id || !title || !user || typeof user !== "object") return null;
   const interaction = card.interact_info || card.interactInfo || card.interaction || {};
   const rawType = asText(card.type || node.model_type || node.modelType).toLowerCase();
   const source = noteSource(sourceUrl);
+  const cover = card.cover || card.image_list?.[0] || card.imageList?.[0];
+  const coverUrl = cover?.url_pre || cover?.urlPre || cover?.url_default || cover?.urlDefault || cover?.url || cover?.info_list?.[0]?.url || cover?.infoList?.[0]?.url || cover;
   return {
     id,
+    ...(typeof coverUrl === 'string' && coverUrl.length <= 4096 ? { coverUrl } : {}),
     author: asText(user.nickname || user.nick_name || user.name || user.red_id || "未知作者"),
     authorId: maskPublicId(user.user_id || user.userId || user.id || user.red_id),
     title,

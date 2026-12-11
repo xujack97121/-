@@ -90,10 +90,28 @@ jobs:
       - run: npm run test:electron-direct-messages
       - run: npm run test:electron-creators
       - run: npm run package:mac
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ vars.MAC_CSC_NAME }}
+      - name: Verify signed macOS update feed
+        env:
+          SIGNING_NAME: ${{ vars.MAC_CSC_NAME }}
+        run: |
+          if [ -n "$SIGNING_NAME" ]; then
+            codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' release/mac-arm64/*.app
+            node scripts/verify-update-assets.cjs release mac
+          else
+            rm -f release/latest-mac.yml
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
-          path: release/*.dmg
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.zip.blockmap
+            release/latest-mac.yml
           if-no-files-found: error
 
   release:

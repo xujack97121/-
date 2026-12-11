@@ -1,5 +1,6 @@
 const XHS_WEB_ORIGIN = "https://www.xiaohongshu.com/";
 const { platformNavigationUrl } = require("../platform/content-platforms.cjs");
+const { imageUrl } = require("./note-clone.cjs");
 
 const asText = (value) => value == null ? "" : String(value);
 
@@ -95,15 +96,28 @@ function noteLinkFromNode(node, card, sourceUrl, id) {
 function noteFromNode(node, sourceUrl) {
   const card = node.note_card || node.noteCard || node.note || node;
   if (!card || typeof card !== "object") return null;
-  const id = asText(card.note_id || card.noteId || (node.note_card || node.noteCard ? node.id : ""));
+  const id = asText(card.note_id || card.noteId || (node.note_card || node.noteCard || (sourceUrl.includes('/user_posted') && card.cover) ? node.id : ""));
   const title = asText(card.display_title || card.displayTitle || card.title || card.desc).trim();
   const user = card.user || card.author || node.user || node.author;
   if (!id || !title || !user || typeof user !== "object") return null;
   const interaction = card.interact_info || card.interactInfo || card.interaction || {};
   const rawType = asText(card.type || node.model_type || node.modelType).toLowerCase();
   const source = noteSource(sourceUrl);
+  const body = typeof card.desc === 'string' ? card.desc.trim().slice(0, 12000) : '';
+  const tags = card.tag_list || card.tagList;
+  const list = card.image_list || card.imageList;
+  const photos = (Array.isArray(list) && list.length ? list : [card.cover]).slice(0, 18);
+  const images = [...new Set(photos.map(photo => imageUrl(photo?.url_default || photo?.urlDefault || photo?.url || photo?.url_pre || photo?.urlPre)).filter(Boolean))];
+  const cover = card.cover || photos[0];
+  const info = cover?.info_list || cover?.infoList;
+  const coverUrl = [cover?.url_pre, cover?.urlPre, cover?.url_default, cover?.urlDefault, cover?.url, typeof cover === 'string' ? cover : '',
+    ...(Array.isArray(info) ? info.slice(0, 8).map(item => item?.url) : [])].filter(Boolean).map(imageUrl).find(Boolean);
   return {
     id,
+    ...(coverUrl ? { coverUrl } : {}),
+    ...(body ? { body } : {}),
+    ...(Array.isArray(tags) && tags.length ? { tags: tags.slice(0, 50).filter(tag => typeof tag?.name === 'string').map(tag => `#${tag.name}`).join(' ').slice(0, 1000) } : {}),
+    ...(images.length ? { images } : {}),
     author: asText(user.nickname || user.nick_name || user.name || user.red_id || "未知作者"),
     authorId: maskPublicId(user.user_id || user.userId || user.id || user.red_id),
     title,

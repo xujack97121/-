@@ -16,6 +16,10 @@ function publicProfileUrl(userId, rawUrl = "", token = "", source = "") {
     const original = new URL(rawUrl);
     if (original.searchParams.getAll("xsec_token").length === 1) token ||= original.searchParams.get("xsec_token") || "";
     if (original.searchParams.getAll("xsec_source").length === 1) source ||= original.searchParams.get("xsec_source") || "";
+    for (const key of ["channel_type", "parent_page_channel_type"]) {
+      const values = original.searchParams.getAll(key);
+      if (values.length === 1 && /^[a-zA-Z0-9_-]{1,64}$/.test(values[0])) url.searchParams.set(key, values[0]);
+    }
   }
   if (typeof token === "string" && token && token.length <= 2048 && !/[\u0000-\u0020\u007f]/.test(token)) {
     url.searchParams.set("xsec_token", token);

@@ -280,6 +280,12 @@ test("被动搜索网络和 DOM 合并去重，精确范围筛选，释放账号
   assert.equal(done.checked, 3);
   assert.equal(done.stage, "done");
   assert.equal(done.creators[0].relevance.status, "matched");
+  const discovered = api.events.map((event) => event.progress).find((progress) => progress?.stage === "collecting" && progress.candidateCards.length === 3);
+  assert.ok(discovered);
+  assert.equal(discovered.creators.length, 0);
+  assert.deepEqual(done.candidateCards.map((card) => card.userId), discovered.candidateCards.map((card) => card.userId));
+  assert.equal(done.candidateCards.find((card) => card.userId === USER_A).outcome, "matched");
+  assert.equal(done.candidateCards.find((card) => card.userId === USER_B).outcome, "rejected");
   assert.equal(api.context.operation.active, false);
   assert.deepEqual(api.events.filter((event) => "throttle" in event).map((event) => event.throttle), [false, true]);
   assert.equal(api.foregroundContents.getURL(), `${ORIGIN}/`, "Background search never navigates the foreground");
@@ -335,6 +341,20 @@ test("主页证据严格归属、去重、八条封顶，不接受收藏/未知�
   assert.equal(data.normalizeProfileEvidence({ ...value, authoredConfirmed: false }, USER_A).notes.length, 0);
   assert.equal(data.normalizeProfileEvidence({ ...value, userId: USER_B }, USER_A), null);
   assert.equal(data.normalizeProfileEvidence({ ...value, creator: { userId: USER_B } }, USER_A), null);
+});
+
+test("首次主页跳转遇到验证：35 张卡片在核验前可见，暂停后全部保留且不计为匹配", async () => {
+  const rows = Array.from({ length: 35 }, (_, index) => ({ userId: (index + 1).toString(16).padStart(24, "0"), nickname: `候选 ${index + 1}` }));
+  const api = fixture({ rows, loadProfiles: true, load: (url, host) => {
+    if (data.profileId(url)) host.setUrl(`${ORIGIN}/captcha`);
+  } });
+  await api.service.search("account-a", { keyword: "社交", limit: 30 });
+  await api.service.waitForIdle("account-a");
+  const done = api.service.getState("account-a");
+  assert.deepEqual([done.phase, done.checked, done.creators.length, done.candidateCards.length, done.checkingId], ["paused", 0, 0, 35, ""]);
+  const first = api.events.map((event) => event.progress).find((progress) => progress?.stage === "collecting" && progress.candidates === 35);
+  assert.deepEqual(done.candidateCards, first.candidateCards);
+  assert.equal(api.service.getState("account-b").candidateCards.length, 0);
 });
 
 test("主页未知粉丝与空简介/标签不回退搜索候选，范围筛选不能静默通过", async () => {
@@ -533,6 +553,18 @@ test("私信入口仅打开并确认同一达人会话，允许安全恢复的�
     && !script.includes('execCommand("insertText"') && !script.includes('dispatchEvent(new InputEvent')));
   assert.equal(api.events.filter((event) => event.foregroundNavigation).length, 1);
   assert.equal(api.workerCreations, 0);
+});
+
+test("主页在推荐页短暂停留后提交，不提前拒绝；平台验证页不重试", async () => {
+  const creator = { userId: USER_A, profileUrl: data.publicProfileUrl(USER_A) };
+  const delayed = fixture({ foregroundLoad: (url, host) => {
+    host.setUrl(`${ORIGIN}/explore`);
+    setTimeout(() => host.setUrl(url), 15);
+  } });
+  assert.equal((await delayed.service.openProfile("account-a", creator)).url, creator.profileUrl);
+  const blocked = fixture({ foregroundLoad: (_url, host) => host.setUrl(`${ORIGIN}/captcha`) });
+  await assert.rejects(blocked.service.openProfile("account-a", creator), /登录或验证/);
+  assert.equal(blocked.events.filter((event) => event.foregroundNavigation).length, 1);
 });
 
 test("入口点击成功但错误收件人、限制、错页和取消不报告私信已打开", async () => {

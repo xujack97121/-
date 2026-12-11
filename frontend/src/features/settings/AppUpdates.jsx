@@ -69,7 +69,8 @@ export function AppUpdatesSettings({ updates }) {
         {status === "downloaded" && <button className="button primary" type="button" disabled={busy} onClick={() => invoke("install")}><IconRotateClockwise size={15} />安装并重启</button>}
         {enabled && <button className={`button${mode === "manual" && ["available", "error"].includes(status) ? " primary" : ""}`} type="button" title="打开 GitHub 官方发布页" disabled={pending} onClick={() => invoke("openRelease")}><IconExternalLink size={15} aria-hidden="true" />{mode === "manual" ? "前往下载新版" : "GitHub 发布页"}</button>}
       </div>
-      {mode === "manual" && <p className="settings-update-status">当前平台使用安装包更新，不会自动安装。</p>}
+      {mode === "manual" && <p className="settings-update-status">当前安装版不支持签名在线安装。请从官方发布页下载，退出后覆盖应用程序中的工作台，不要保留两个版本。</p>}
+      {mode === "automatic" && <p className="settings-update-status">开启自动检查后，新版本会在后台下载。请在任务结束后选择「安装并重启」。</p>}
       <label className="settings-row">
         <strong>自动检查更新</strong>
         <input type="checkbox" role="switch" aria-label="自动检查更新" disabled={!enabled || pending} checked={Boolean(state.autoCheck)} onChange={(event) => invoke("setPreferences", { autoCheck: event.target.checked })} />

@@ -8,7 +8,7 @@ const BODY_LIMIT = 2 * 1024 * 1024;
 const CANCELLED = Symbol("creator-task-cancelled");
 
 function createCreatorDiscovery({
-  requireContext, createSearchWorker, publishAccount = () => {}, onProgress = () => {},
+  requireContext, createSearchWorker, createProfilePane, publishAccount = () => {}, onProgress = () => {},
   pollIntervalMs = 400, searchTimeoutMs = 45000, navigationTimeoutMs = 20000,
   conversationTimeoutMs = 12000, initialWaitMs = 6000, scrollIntervalMs = 2200, maxScrolls = 24,
   profileIntervalMs = 2200, profileSettleMs = 1200, profileTimeoutMs = 7000,
@@ -16,6 +16,7 @@ function createCreatorDiscovery({
 }) {
   const states = new Map();
   const workers = new Map();
+  const profileWindows = new Map();
   const foregroundRuns = new Map();
   const foregroundJobs = new Map();
   const notifyAccount = (context) => { try { publishAccount(context); } catch { /* UI notification cannot retain an operation lock. */ } };
@@ -41,6 +42,8 @@ function createCreatorDiscovery({
       keyword: current.keyword, minFollowers: current.minFollowers, maxFollowers: current.maxFollowers, limit: current.limit,
       scanned: current.scanned, matched: matched.length,
       stage: current.stage, candidates: current.candidates.size, checked: current.checked,
+      candidateCards: [...current.candidates.values()].map((card) => ({ ...card, tags: [...card.tags] })),
+      checkingId: current.active ? current.checkingId || "" : "",
       rejected: current.rejected, insufficient: current.insufficient,
       creators: matched.slice(0, current.limit).map((creator) => JSON.parse(JSON.stringify(creator))), message: current.message,
     };
@@ -130,6 +133,27 @@ function createCreatorDiscovery({
     workers.set(context.id, { context, host });
     return host;
   };
+  const awaitProfile = async (run, userId, previousUrl) => {
+    const until = Date.now() + Math.min(3500, navigationTimeoutMs);
+    while (true) {
+      check(run);
+      const url = run.contents.getURL();
+      if (data.profileId(url) === userId) return;
+      let path = "";
+      try {
+        const location = new URL(url);
+        if (["xiaohongshu.com", "www.xiaohongshu.com"].includes(location.hostname)) path = location.pathname;
+      } catch {}
+      if (/login|captcha|verify|challenge|security/i.test(path)) throw new Error("小红书要求登录或验证，请在打开的页面中确认后再试。");
+      const transient = url === previousUrl || !url || url === "about:blank" || ["/", "/explore"].includes(path);
+      if (!transient || Date.now() >= until) {
+        if (data.profileId(url)) throw new Error("页面不是这位达人的主页，未继续操作。");
+        if (["/", "/explore"].includes(path)) throw new Error("小红书停在推荐页，没有打开这位达人。请从搜索结果中的作者昵称进入主页。");
+        throw new Error("未到达目标主页，请检查当前窗口的小红书提示。");
+      }
+      await delay(run, Math.min(120, pollIntervalMs));
+    }
+  };
   const navigate = async (run, url, stage, userId = "") => {
     check(run);
     run.navigationEpoch += 1;
@@ -140,13 +164,29 @@ function createCreatorDiscovery({
     run.documentRequestId = "";
     run.requests.clear();
     run.responses.clear();
-    await step(run, run.contents.loadURL(url));
-    if (!matchesRunPage(run, run.contents.getURL())) throw new Error("后台任务页面身份已变化，请检查任务页面后重试");
+    run.departingUrl = run.contents.getURL();
+    try {
+      await step(run, run.contents.loadURL(url));
+      if (stage === "checking") {
+        try { await awaitProfile(run, userId, run.departingUrl); }
+        catch (error) {
+          if (error !== CANCELLED) failRun(run, error.message);
+          throw CANCELLED;
+        }
+      }
+    } finally { run.departingUrl = ""; }
+    if (!matchesRunPage(run, run.contents.getURL())) {
+      failRun(run, "后台任务页面身份已变化，请检查任务页面后重试");
+      throw CANCELLED;
+    }
   };
-  const readPage = async (run, script) => {
+  const readPage = async (run, script, retry = true) => {
     const epoch = run.navigationEpoch;
     const loader = run.documentLoaderId;
     const result = await step(run, run.contents.executeJavaScript(script), 5000);
+    if (retry && epoch === run.navigationEpoch && !loader && run.documentLoaderId && matchesRunPage(run, run.contents.getURL())) {
+      return readPage(run, script, false);
+    }
     if (epoch !== run.navigationEpoch || loader !== run.documentLoaderId || !matchesRunPage(run, run.contents.getURL())) {
       failRun(run, "后台任务页面已变化，已停止使用旧页面内容");
       throw CANCELLED;
@@ -175,7 +215,7 @@ function createCreatorDiscovery({
     }
     current.scanned = current.candidates.size;
     if (changed) {
-      current.message = `已从公开搜索收集 ${current.scanned} 位候选作者，正在等待主页综合核验`;
+      current.message = `已整理 ${current.scanned} 张候选卡片，尚未核验的作者不计入匹配人数`;
       publish(current);
     }
     return changed ? 1 : 0;
@@ -272,6 +312,7 @@ function createCreatorDiscovery({
     const navigated = (event, legacyUrl, legacyMainFrame = true) => {
       if ((event?.isMainFrame ?? legacyMainFrame) === false || !alive(run) || !run.navigating) return;
       const url = event?.url ?? legacyUrl ?? run.contents.getURL();
+      if (run.departingUrl && url === run.departingUrl && run.contents.getURL() === run.departingUrl) return;
       if (!matchesRunPage(run, url) && !matchesRunPage(run, run.contents.getURL())) {
         failRun(run, "后台任务页已离开本次达人核验页面，搜索已暂停");
       }
@@ -335,30 +376,35 @@ function createCreatorDiscovery({
       if (Date.now() >= deadline || current.creators.size >= current.limit) break;
       if (current.checked) await delay(run, profileIntervalMs);
       if (Date.now() >= deadline) break;
+      current.checkingId = candidate.userId;
       current.message = `正在核验公开主页 ${current.checked + 1}/${current.candidates.size}，已综合匹配 ${current.creators.size} 位达人`;
       publish(current);
+      let card = candidate;
+      let outcome = "insufficient";
       try {
         const evidence = await checkCandidate(run, candidate);
         check(run);
-        if (!evidence) {
-          current.insufficient += 1;
-        } else {
+        if (evidence) {
           const creator = {
             ...data.mergeCreator(candidate, evidence.creator),
             description: evidence.creator.description, tags: [...evidence.creator.tags],
             followers: evidence.creator.followers, followerLabel: evidence.creator.followerLabel,
           };
           const relevance = assessCreatorRelevance({ keyword: current.keyword, creator, notes: evidence.notes });
+          card = creator;
           if (relevance.status === "matched" && relevance.matched === true && data.matchesFollowers(creator, current)) {
             current.creators.set(creator.userId, { ...creator, relevance });
-          } else if (relevance.status === "insufficient") current.insufficient += 1;
-          else current.rejected += 1;
+            outcome = "matched";
+          } else if (relevance.status !== "insufficient") outcome = "rejected";
         }
       } catch (error) {
         if (error === CANCELLED) throw error;
         check(run);
-        current.insufficient += 1;
       }
+      current.candidates.set(candidate.userId, { ...card, outcome });
+      if (outcome === "insufficient") current.insufficient += 1;
+      if (outcome === "rejected") current.rejected += 1;
+      current.checkingId = "";
       current.checked += 1;
       publish(current);
     }
@@ -417,7 +463,7 @@ function createCreatorDiscovery({
       current.stage = "done";
       const count = snapshot(current.accountId).creators.length;
       if (!count && !current.scanned) current.message = "未读取到候选作者，请检查账号页面中的公开笔记搜索结果或更换关键词";
-      else if (!count) current.message += "；简介、标签或公开内容样本不足的账号未列入结果，可调整关键词或粉丝范围重试";
+      else if (!count) current.message += "；候选卡片已保留，尚无已核验匹配的达人";
     } catch (error) {
       current.phase = error === CANCELLED && !run.failure ? "stopped" : "paused";
       current.message = run.failure || (error === CANCELLED ? "搜索已停止，已保留当前达人结果" : error.message || "达人搜索失败，请重试");
@@ -456,7 +502,7 @@ function createCreatorDiscovery({
     }
     Object.assign(current, settings, {
       runId: operation.runId, phase: "searching", active: true, creators: new Map(), candidates: new Map(), scanned: 0,
-      stage: "collecting", checked: 0, rejected: 0, insufficient: 0,
+      stage: "collecting", checkingId: "", checked: 0, rejected: 0, insufficient: 0,
       message: "正在通过公开笔记搜索收集候选作者，随后核验简介、标签和公开内容",
     });
     const run = makeRun(current, context, operation, worker.contents);
@@ -484,7 +530,23 @@ function createCreatorDiscovery({
     const creator = data.validateCreator(input);
     const context = checkedContext(accountId);
     const operation = lockForeground(context, kind);
-    const run = makeRun(null, context, operation, context.view.webContents, true);
+    let host;
+    try {
+      if (createProfilePane) {
+        const worker = workers.get(accountId);
+        host = profileWindows.get(accountId);
+        if (!host || host.isDestroyed()) {
+          host?.close();
+          host = createProfilePane(context);
+          if (host.contents.session !== context.session || host.contents === context.view.webContents || host.contents === worker?.host.contents) {
+            throw new Error("达人面板未使用当前账号的独立页面");
+          }
+          profileWindows.set(accountId, host);
+        }
+        host.show();
+      }
+    } catch (error) { unlock({ context, operation, foreground: true }); throw error; }
+    const run = makeRun(null, context, operation, host?.contents || context.view.webContents, true);
     foregroundRuns.set(accountId, run);
     const destroyed = () => failRun(run, "账号页面已关闭");
     run.contents.on("destroyed", destroyed);
@@ -494,9 +556,10 @@ function createCreatorDiscovery({
     const job = (async () => {
       let completed = false;
       try {
-        const result = await action(run, creator);
+        if (host) await step(run, host.ready);
+        const result = await action(run, creator, Boolean(host));
         completed = true;
-        return result;
+        return host ? { ...result, target: "pane" } : result;
       } catch (error) {
         throw new Error(error === CANCELLED ? "前台打开操作已取消" : error.message || "打开达人页面失败");
       } finally {
@@ -512,25 +575,35 @@ function createCreatorDiscovery({
     job.then(finished, finished);
     return job;
   }
+  const visitProfile = async (run, creator, reuse = false) => {
+    const candidate = states.get(run.accountId)?.candidates.get(creator.userId);
+    const destination = candidate && (new URL(candidate.profileUrl).searchParams.has("xsec_token") || !new URL(creator.profileUrl).searchParams.has("xsec_token"))
+      ? data.validateCreator(candidate).profileUrl : creator.profileUrl;
+    const worker = workers.get(run.accountId);
+    const liveUrl = worker?.context === run.context && !worker.host.isDestroyed() ? worker.host.contents.getURL() : "";
+    const previousUrl = run.contents.getURL();
+    if (!reuse || data.profileId(previousUrl) !== creator.userId) await step(run, run.contents.loadURL(data.profileId(liveUrl) === creator.userId ? data.validateCreator({ ...creator, profileUrl: liveUrl }).profileUrl : destination));
+    await awaitProfile(run, creator.userId, previousUrl);
+  };
   async function openProfile(accountId, input) {
-    return foregroundAction(accountId, input, "creator-profile", async (run, creator) => {
-      await step(run, run.contents.loadURL(creator.profileUrl));
-      if (data.profileId(run.contents.getURL()) !== creator.userId) throw new Error("达人主页身份不匹配，未打开主页");
+    return foregroundAction(accountId, input, "creator-profile", async (run, creator, alreadyOnTarget) => {
+      await visitProfile(run, creator, alreadyOnTarget);
       return { status: "opened", ...creator, url: run.contents.getURL() };
     });
   }
   async function openConversation(accountId, input) {
     return foregroundAction(accountId, input, "creator-conversation", async (run, creator) => {
-        await step(run, run.contents.loadURL(creator.profileUrl));
-        if (data.profileId(run.contents.getURL()) !== creator.userId) throw new Error("达人主页身份不匹配，未打开私信");
+        await visitProfile(run, creator);
         const until = Date.now() + conversationTimeoutMs;
         let clicked = false;
+        let unavailable = "";
         while (Date.now() < until) {
           check(run);
           if (!clicked) {
             if (data.profileId(run.contents.getURL()) !== creator.userId) throw new Error("达人主页身份已变化，未打开私信");
-            const opened = await step(run, run.contents.executeJavaScript(openConversationScript({ userId: creator.userId }), true), 5000);
+            const opened = await step(run, run.contents.executeJavaScript(openConversationScript({ userId: creator.userId, manualOpen: true }), true), 5000);
             if (opened?.status === "paused") throw new Error(opened.reason || "私信入口不可用");
+            if (opened?.status === "skipped") unavailable = opened.reason || "";
             clicked = opened?.status === "opened";
           }
           if (clicked) {
@@ -540,7 +613,7 @@ function createCreatorDiscovery({
           }
           await delay(run, Math.min(250, pollIntervalMs));
         }
-        throw new Error(clicked ? "未能确认该达人的私信会话，请在账号页面检查私信权限" : "该达人没有可用的私信入口，请在账号页面检查");
+        throw new Error(clicked ? "未能确认该达人的私信会话，请在账号页面检查私信权限" : unavailable || "该达人没有可用的私信入口，请在账号页面检查");
     });
   }
   async function openTaskPage(accountId) {
@@ -569,6 +642,8 @@ function createCreatorDiscovery({
       workers.delete(accountId);
       worker.host.close();
     }
+    profileWindows.get(accountId)?.close();
+    profileWindows.delete(accountId);
   }
   return {
     search, stop, getState: snapshot, openProfile, openConversation, openTaskPage, dispose,

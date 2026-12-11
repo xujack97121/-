@@ -44,7 +44,9 @@ function readCreatorSearch(tools, options) {
     const ids = [...new Set(links.map((link) => tools.profileId(link.href)).filter(Boolean))];
     if (ids.length !== 1) continue;
     const nickname = tools.first(card, '[data-user-name],.user-name,.user-nickname,.nickname,.name');
-    const namedLink = links.find((link) => tools.text(link));
+    const authorLinks = links.filter((link) => tools.profileId(link.href) === ids[0]);
+    const profileLink = authorLinks.find((link) => new URL(link.href).searchParams.get("xsec_token")) || authorLinks[0];
+    const namedLink = authorLinks.find((link) => tools.text(link));
     const image = tools.first(card, "img");
     const fanElement = tools.first(card, '[data-followers],[data-fans],.fans-count,.fans-info,.user-fans,.fans');
     const cardText = tools.text(card).slice(0, 4000);
@@ -58,7 +60,7 @@ function readCreatorSearch(tools, options) {
     const description = tools.first(card, '[data-user-description],.user-desc,.user-description,.desc,.description,.signature');
     const redId = cardText.match(/小红书号\s*[:：]?\s*([a-zA-Z0-9_-]+)/)?.[1] || "";
     rows.push({
-      userId: ids[0], nickname: tools.text(nickname) || tools.text(namedLink), profileUrl: links[0].href,
+      userId: ids[0], nickname: tools.text(nickname) || tools.text(namedLink), profileUrl: profileLink.href,
       avatarUrl: image?.currentSrc || image?.src || "", followers: rawFans, followerLabel: rawFans || "",
       description: tools.text(description), redId,
     });
@@ -66,13 +68,15 @@ function readCreatorSearch(tools, options) {
   const noteCards = [...document.querySelectorAll('.note-item,[data-search-note]')].filter(tools.visible);
   for (const card of noteCards.slice(0, 300)) {
     if (card.closest("nav,aside,header,.side-bar,.sidebar")) continue;
-    const links = [...card.querySelectorAll('.author-wrapper a[href*="/user/profile/"],.author a[href*="/user/profile/"],a.author[href*="/user/profile/"],[data-note-author] a[href*="/user/profile/"]')].filter(tools.visible);
+    const links = [...card.querySelectorAll('.author-wrapper a[href*="/user/profile/"],a.author-wrapper[href*="/user/profile/"],.author a[href*="/user/profile/"],a.author[href*="/user/profile/"],[data-note-author] a[href*="/user/profile/"]')].filter(tools.visible);
     const ids = [...new Set(links.map((link) => tools.profileId(link.href)).filter(Boolean))];
     if (ids.length !== 1) continue;
-    const profile = links.find((link) => tools.text(link)) || links[0];
+    const authorLinks = links.filter((link) => tools.profileId(link.href) === ids[0]);
+    const profile = authorLinks.find((link) => new URL(link.href).searchParams.get("xsec_token")) || authorLinks[0];
+    const name = tools.first(card, '.author-wrapper .name,.author .name,[data-note-author] .name') || authorLinks.find((link) => tools.text(link));
     const image = tools.first(card, ".author-wrapper img,.author img,[data-note-author] img");
     rows.push({
-      userId: ids[0], nickname: tools.text(profile).slice(0, 100), profileUrl: profile.href,
+      userId: ids[0], nickname: tools.text(name).slice(0, 100), profileUrl: profile.href,
       avatarUrl: image?.currentSrc || image?.src || "", followers: null, description: "",
     });
   }

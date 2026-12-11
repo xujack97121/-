@@ -94,9 +94,12 @@ function openConversation(tools, options) {
     ...[...root.querySelectorAll('a[data-profile-link],.user-name a[href*="/user/profile/"],.user-nickname a[href*="/user/profile/"]')].map((link) => tools.userId(link.href))]
     .filter((id) => /^[a-f\d]{24}$/i.test(id || "")).map((id) => id.toLowerCase());
   if (ids.some((id) => id !== options.userId)) return { status: "paused", reason: "用户主页信息身份不匹配，未打开私信", attempted: false };
-  const button = [...root.querySelectorAll('button,[role="button"],a')].find((element) => tools.visible(element) && /^(私信|发私信|发消息|发送消息)$/.test(tools.text(element)));
+  const selector = options.manualOpen ? 'button,[role="button"],a,[aria-label],[title]' : 'button,[role="button"],a';
+  const button = [...root.querySelectorAll(selector)].find((element) => tools.visible(element) && !excluded(element) &&
+    [tools.text(element), ...(options.manualOpen ? [element.getAttribute("aria-label"), element.getAttribute("title")] : [])]
+      .some((label) => /^(私信|发私信|发消息|发送消息)$/.test(label || "")));
   if (!button) return { status: "skipped", reason: "该用户没有可用的私信入口", attempted: false };
-  if (button.disabled || button.getAttribute("aria-disabled") === "true") return { status: "skipped", reason: "该用户不允许私信", attempted: false };
+  if (button.closest(':disabled,[aria-disabled="true"]')) return { status: "skipped", reason: "该用户不允许私信", attempted: false };
   button.click();
   return { status: "opened", attempted: false };
 }

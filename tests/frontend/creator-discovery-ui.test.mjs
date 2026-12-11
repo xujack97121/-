@@ -184,15 +184,24 @@ try {
   await page.evaluate(() => qa.accountStatus("creator-a", { operationActive: false, operationKind: "" }));
   await page.waitForFunction(() => !document.querySelector('[aria-label="刷新嵌入页面"]').disabled);
   assert.equal(await panel.locator(".creator-followers").first().textContent(), "1.2万粉丝");
+  await panel.locator(".creator-card").first().getByText("查看匹配依据", { exact: true }).click();
   await panel.locator(".creator-card").first().getByText("更多匹配依据（1）", { exact: true }).click();
   await panel.locator(".creator-card").first().locator(".creator-more-evidence").getByText("护肤领域研究", { exact: true }).waitFor();
   await panel.locator(".creator-card").first().getByText("更多匹配依据（1）", { exact: true }).click();
+  await panel.locator(".creator-card").first().getByText("查看匹配依据", { exact: true }).click();
+  await page.setViewportSize({ width: 820, height: 900 });
+  await page.getByLabel("打开达人主页 认真护肤的林同学", { exact: true }).click();
+  await page.getByRole("button", { name: "返回达人卡片" }).click();
+  await page.getByLabel("私信达人 认真护肤的林同学", { exact: true }).click();
+  await page.getByRole("button", { name: "返回达人卡片" }).click();
   for (const width of [1440, 980]) {
     await page.setViewportSize({ width, height: 900 });
     await page.screenshot({ path: path.join(output, `creators-${width}.png`), animations: "disabled" });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "No page-level horizontal overflow");
     const list = await panel.locator(".creator-list").boundingBox();
     assert.ok(list.height >= 120, "Creator list retains usable height");
+    const tiles = await panel.locator(".creator-card").evaluateAll((cards) => cards.slice(0, 2).map((card) => card.getBoundingClientRect().toJSON()));
+    assert.ok(tiles[1].x > tiles[0].x && tiles[1].y === tiles[0].y && Math.abs(tiles[0].width - tiles[0].height) < 2, "Compact square tiles sit side by side");
     assert.equal(await panel.locator(".creator-card").evaluateAll((cards) => cards.every((card) => {
       const bounds = card.getBoundingClientRect();
       return [...card.querySelectorAll("h2, p, button")].every((child) => {
@@ -298,6 +307,22 @@ try {
   await page.getByRole("button", { name: "停止查找", exact: true }).waitFor();
   await page.evaluate(() => qa.emit({ ...qa.states["creator-a"], revision: 2, phase: "completed", active: false, creators: [qa.creator(8, { nickname: "重启后新找到的达人" })], message: "查找完成" }));
   await panel.getByText("重启后新找到的达人", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    Object.assign(globalThis.collectorDesktop.creators, {
+      setPaneBounds: (_accountId, bounds) => { qa.lastPaneBounds = bounds; },
+      paneBack: async () => true,
+      openProfile: async (_accountId, row) => ({ target: "pane", status: "opened", url: row.profileUrl }),
+    });
+  });
+  await page.getByLabel("打开达人主页 重启后新找到的达人", { exact: true }).click();
+  const detail = page.getByRole("region", { name: "达人网页" });
+  await detail.waitFor();
+  const cardBounds = await panel.boundingBox();
+  const detailBounds = await detail.boundingBox();
+  assert.ok(detailBounds.x >= cardBounds.x + cardBounds.width - 1);
+  assert.ok(await page.evaluate(() => qa.lastPaneBounds.width > 300 && qa.lastPaneBounds.height > 200));
+  await detail.getByRole("button", { name: "关闭达人网页" }).click();
+  assert.equal(await page.evaluate(() => qa.lastPaneBounds), null);
   await page.evaluate(() => {
     const saved = JSON.parse(localStorage.getItem("xhs-collector-workspaces-v2"));
     saved["creator-a"].creators = {

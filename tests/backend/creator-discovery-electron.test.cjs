@@ -2,7 +2,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { app, BrowserWindow, session } = require("electron");
+const { app, BrowserWindow, WebContentsView, session } = require("electron");
+const { createCreatorPane, layoutCreatorPane } = require("../../backend/creators/creator-pane.cjs");
 const { createCreatorDiscovery } = require("../../backend/creators/creator-discovery.cjs");
 const { createCreatorWorkerFactory } = require("../../backend/creators/creator-worker.cjs");
 const { platformNavigationUrl } = require("../../backend/platform/content-platforms.cjs");
@@ -53,7 +54,8 @@ async function waitFor(predicate, timeout = 8000) {
 function card(id, nickname, fans, extra = "") {
   return `<article class="note-item" style="min-height:100px;border-bottom:1px solid #ccc">
     <a href="/explore/65b200000000000000000001" class="title">家居好物关键词命中</a>
-    <div class="author-wrapper"><a class="user-name" href="/user/profile/${id}?xsec_token=dom-token-${id}&xsec_source=pc_search">${nickname}</a></div>
+    <div class="author-wrapper"><a class="user-name" href="/user/profile/${id}">${nickname}</a></div>
+    <a class="author-wrapper" href="/user/profile/${id}?xsec_token=dom-token-${id}&xsec_source=pc_search" aria-label="作者主页">头像</a>
     ${extra}</article>`;
 }
 
@@ -145,7 +147,7 @@ async function response(request) {
       <h1 class="user-name">公开达人主页</h1>
       <div class="user-desc">${home ? "专注家居软装、室内设计与收纳分享" : "专注健身增肌训练"}${target === USER_C ? "，目标是1万粉丝" : ""}</div>
       <div class="user-tags"><span class="tag-item">${home ? "家居" : "健身"}</span></div>
-      ${fans}<button id="open-chat">私信</button></section>
+      ${fans}<button id="open-chat" aria-label="私信">✉</button></section>
       ${scenario === "blocked-profile" ? '<div data-captcha="true" style="height:20px">平台验证</div>' : ""}
       <div class="reds-tab-item active">${target === USER_H ? "收藏" : "笔记"}</div>
       <div data-user-posted-feeds>
@@ -255,6 +257,10 @@ async function main() {
   assert.ok(scrollRequests >= 1, "Normal page scrolling loads additional public users");
   assert.equal(JSON.stringify(state).includes("never-export"), false, "Never return arbitrary private fields");
   const creator = state.creators.find((creator) => creator.userId === USER_A);
+  const domCreator = state.candidateCards.find((card) => card.userId === USER_C);
+  assert.equal(new URL(domCreator.profileUrl).searchParams.get("xsec_token"), `dom-token-${USER_C}`);
+  const openedProfile = await service.openProfile(account, { ...domCreator, profileUrl: `${ORIGIN}/user/profile/${USER_C}` });
+  assert.equal(openedProfile.url, domCreator.profileUrl);
   assert.ok(new URL(creator.profileUrl).searchParams.get("xsec_token"), "Public user navigation token retained");
   assert.ok(publications.every((snapshot) => snapshot.accountId === account));
   assert.equal(worker.contents.debugger.listenerCount("message"), 0, "Worker task listeners removed after completion");
@@ -382,6 +388,39 @@ async function main() {
   await service.waitForIdle(account);
   assert.equal(service.getState(account).phase, "completed", service.getState(account).message);
   assert.equal(workers.length, 3, "A terminated worker is replaced rather than reused");
+  const viewers = [];
+  const windowService = createCreatorDiscovery({ requireContext: () => context, createSearchWorker: factory,
+    createProfilePane: (owner) => { const host = createCreatorPane({ WebContentsView, window, context: owner }); viewers.push(host); return host; },
+    pollIntervalMs: 20, initialWaitMs: 100, profileIntervalMs: 0, profileSettleMs: 50, profileTimeoutMs: 180 });
+  try {
+    await windowService.search(account, { keyword: "家居", limit: 1 });
+    await windowService.waitForIdle(account);
+    const matched = windowService.getState(account).creators[0];
+    const windowCount = BrowserWindow.getAllWindows().length;
+    const bounds = { x: 440, y: 70, width: 510, height: 580 };
+    layoutCreatorPane(context, bounds);
+    assert.equal((await windowService.openProfile(account, matched)).target, "pane");
+    const pane = viewers[0];
+    assert.ok(window.contentView.children.includes(pane.view));
+    assert.deepEqual(pane.view.getBounds(), bounds);
+    assert.ok(pane.view.getVisible());
+    const startUrl = pane.contents.getURL();
+    await pane.contents.executeJavaScript(`document.querySelector('[data-user-posted-feeds] a').click()`, true);
+    await waitFor(() => !pane.contents.isLoading() && new URL(pane.contents.getURL()).pathname.startsWith("/explore/"));
+    assert.ok(pane.back(), "The opened note has a previous profile entry");
+    await waitFor(() => pane.contents.getURL() === startUrl);
+    layoutCreatorPane(context, null);
+    assert.equal(pane.view.getVisible(), false);
+    layoutCreatorPane(context, bounds);
+    assert.equal((await windowService.openProfile(account, domCreator)).url, domCreator.profileUrl);
+    assert.equal(viewers.length, 1);
+    assert.equal(BrowserWindow.getAllWindows().length, windowCount);
+    assert.equal((await windowService.openConversation(account, creator)).userId, USER_A);
+    assert.equal(viewers.length, 1);
+    assert.equal(contents.getURL(), foregroundChatBeforeStop);
+  } finally { await windowService.dispose(account); }
+  assert.ok(viewers.every((host) => host.isDestroyed()));
+  await waitFor(() => viewers.every((host) => host.contents.isDestroyed() && !window.contentView.children.includes(host.view)));
   assert.equal(replacementWorker.contents.isDestroyed(), true);
   assert.ok(requests.every((request) => request.handler === "https" && new URL(platformNavigationUrl(request.url, "xhs")).origin === ORIGIN), "All requests reach the local HTTPS fixture; no real accounts or external platform requests");
   assert.equal(submissions, 0);

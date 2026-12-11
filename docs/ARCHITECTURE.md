@@ -10,6 +10,8 @@ React 与 Vite 驱动的渲染层，只负责界面、交互状态和本地展�
 - `src/features/analytics/`：统计模型、AI 分析结果整理和分析页面。
 - `src/features/comments/`：评论随机化与评论时间过滤。
 - `src/features/operations/`：自动化操作间隔和任务状态模型。
+- `src/features/creators/`：按发现顺序展示候选作者，每个用户 ID 只占一张卡片；主页核验后原位更新。候选和已核验匹配分别计数，匹配上限仅用于已核验结果。任务暂停或停止不会清空本次卡片，新搜索则重新开始。
+- 打开达人卡片时，左侧保留卡片，右侧显示可操作的小红书网页。`CreatorPagePane.jsx` 负责面板位置；`backend/creators/creator-pane.cjs` 使用主窗口内的 `WebContentsView` 展示网页，沿用当前账号的会话，但不复用后台核验页。面板隐藏时不覆盖其他模块，关闭账号时释放页面。
 - `public/`：浏览器扩展入口、service worker、注入脚本和静态图片。Vite 构建时这些文件必须保持在 `dist/` 根目录对应位置。
 
 前端不得直接读取文件系统、账号会话或密钥，也不得引入 Electron 主进程模块。

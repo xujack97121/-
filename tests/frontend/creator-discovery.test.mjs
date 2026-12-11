@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { CREATOR_FOLLOWER_PRESETS, DEFAULT_CREATOR_STATE, creatorCountLabel, mergeCreatorSnapshot, normalizeCreator, normalizeCreatorRelevance, normalizeCreatorSnapshot, normalizeCreatorState, restoreCreatorState, validateCreatorSearch } from "../../frontend/src/features/creators/creator-discovery.js";
+import { CREATOR_FOLLOWER_PRESETS, DEFAULT_CREATOR_STATE, creatorCards, creatorCountLabel, mergeCreatorSnapshot, normalizeCreator, normalizeCreatorRelevance, normalizeCreatorSnapshot, normalizeCreatorState, restoreCreatorState, validateCreatorSearch } from "../../frontend/src/features/creators/creator-discovery.js";
 
 const userId = "65b200000000000000000001";
 const relevance = { version: 2, keyword: "护肤", userId, status: "matched", matched: true, label: "资料与内容相符",
@@ -70,6 +70,14 @@ assert.equal(mergeCreatorSnapshot(recovered, { accountId: "a", phase: "idle" }, 
 assert.equal(mergeCreatorSnapshot(current, { ...current, runId: "new-run", revision: 1, creators: [] }, { accountId: "a", allowNewRun: true }).runId, "new-run");
 assert.equal(mergeCreatorSnapshot(current, { ...current, revision: 6, phase: "completed" }, { accountId: "a" }).active, false);
 const restored = restoreCreatorState({ keyword: "护肤", snapshot: current });
+const early = normalizeCreatorSnapshot({ ...current, creators: [], checkingId: userId, candidateCards: [creator, { ...creator, outcome: "matched", followers: null }, { ...creator, profileUrl: "https://invalid.example/" }] });
+assert.deepEqual(creatorCards(early).map((card) => [card.outcome, card.relevance, card.followers]), [["pending", null, null]]);
+assert.equal(early.checkingId, userId);
+const promoted = creatorCards(normalizeCreatorSnapshot({ ...early, creators: [creator] }));
+assert.deepEqual(promoted.map((card) => [card.userId, card.outcome, card.followers]), [[userId, "matched", 12000]]);
+const paused = normalizeCreatorSnapshot({ ...early, phase: "paused" });
+assert.equal(paused.checkingId, "");
+assert.deepEqual(creatorCards(restoreCreatorState({ snapshot: paused }).snapshot), creatorCards(early));
 assert.equal(restored.snapshot.phase, "stopped");
 assert.equal(restored.snapshot.active, false);
 assert.equal(restored.snapshot.creators.length, 1);

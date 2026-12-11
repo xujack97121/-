@@ -3,11 +3,11 @@ const isTaskUrl = (rawUrl) => Boolean(platformNavigationUrl(rawUrl, "xhs"));
 
 function createCreatorWorkerFactory({ BrowserWindow }) {
   if (typeof BrowserWindow !== "function") throw new TypeError("BrowserWindow is required");
-  return (context) => {
+  return (context, { interactive = false } = {}) => {
     if (context.disposed || !context.session) throw new Error("账号会话已关闭，无法创建后台任务页面");
     const window = new BrowserWindow({
       show: false, width: 1100, height: 800, minWidth: 800, minHeight: 600,
-      title: "达人搜索任务页", autoHideMenuBar: true, skipTaskbar: true,
+      title: interactive ? "达人主页" : "达人搜索任务页", autoHideMenuBar: true, skipTaskbar: true,
       webPreferences: {
         session: context.session, sandbox: true, contextIsolation: true, nodeIntegration: false,
         webSecurity: true, allowRunningInsecureContent: false, backgroundThrottling: false,
@@ -41,7 +41,7 @@ function createCreatorWorkerFactory({ BrowserWindow }) {
       contents.on("will-redirect", guard);
       contents.on("render-process-gone", rendererGone);
       window.on("close", (event) => {
-        if (!closed) { event.preventDefault(); hide(); }
+        if (!closed && !interactive) { event.preventDefault(); hide(); }
       });
       // Initialize the renderer before attaching its per-webContents debugger.
       ready = Promise.resolve(contents.loadURL("about:blank"));

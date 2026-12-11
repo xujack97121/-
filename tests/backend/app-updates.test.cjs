@@ -150,6 +150,15 @@ test("unsigned macOS checks releases but opens only the fixed official download 
   assert.deepEqual(urls, ["https://api.github.com/repos/xujack97121/-/releases/latest"]);
 });
 
+test("Developer ID macOS enables in-app updates and keeps the install guard", async (t) => {
+  const { service, calls } = await fixture(t, { platform: 'darwin', signedMac: true, beforeInstall: async () => false });
+  assert.equal(service.getState().mode, 'automatic');
+  assert.equal((await service.check()).status, 'available');
+  assert.equal((await service.download()).status, 'downloaded');
+  assert.equal((await service.install()).status, 'downloaded');
+  assert.ok(!calls.some(([action]) => action === 'install'));
+});
+
 test("macOS falls back to the official latest-release redirect when the API is unavailable", async (t) => {
   for (const failure of ["rate-limit", "timeout", "network", "invalid-json"]) {
     const requests = [];

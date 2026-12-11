@@ -1,0 +1,14 @@
+.clone-panel { min-width: 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 14px; padding: 20px; background: var(--cream-50); font-size: 13px; }
+.clone-panel h2 { margin: 4px 0; font-size: 22px; color: var(--cocoa); }
+.clone-panel small, .clone-kicker { font-size: 12px; color: var(--coral-deep); }
+.clone-panel p, .clone-empty span { margin: 4px 0; color: var(--muted); line-height: 1.5; }
+.clone-panel label { display: grid; gap: 6px; font-weight: 600; }
+.clone-panel input, .clone-panel textarea, .clone-panel select { width: 100%; font: inherit; }
+.clone-panel textarea { min-height: 100px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
+.clone-source, .clone-status, .clone-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.clone-source, .clone-status { overflow-wrap: anywhere; }
+.clone-source a { color: var(--coral-deep); }
+.clone-status { background: #fff3e5; padding: 9px 12px; border-radius: 6px; }
+.clone-media > div { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.clone-media img { width: 68px; height: 84px; object-fit: cover; border-radius: 5px; background: #f1e9df; }
+.clone-empty { flex: 1; min-height: 180px; display: grid; place-content: center; justify-items: center; gap: 10px; text-align: center; color: var(--coral-deep); }

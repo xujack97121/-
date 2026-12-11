@@ -11,6 +11,8 @@ const {
   selectCommentMetricUpdates,
 } = require("./capture/capture-lifecycle.cjs");
 const { normalizeCapture, normalizeDomComments } = require("./capture/normalizer.cjs");
+const { readNoteDetail } = require("./capture/note-clone.cjs");
+const { exportDraft } = require("./operations/note-clone-export.cjs");
 const { AccountRegistry } = require("./accounts/account-registry.cjs");
 const { resolveAppIconPath, setDockIconSafely } = require("./platform/app-icon.cjs");
 const { AiService } = require("./ai/ai-service.cjs");
@@ -24,6 +26,7 @@ const { createDirectMessageHost } = require("./operations/direct-message-host.cj
 const dmPage = require("./operations/direct-message-page.cjs");
 const { createCreatorDiscovery } = require("./creators/creator-discovery.cjs");
 const { createCreatorWorkerFactory } = require("./creators/creator-worker.cjs");
+const { createCreatorPane, layoutCreatorPane } = require("./creators/creator-pane.cjs");
 
 const PROJECT_ROOT = path.join(__dirname, "..");
 const HOME_URL = "https://www.xiaohongshu.com/";
@@ -39,6 +42,7 @@ app.setName("小红书多账号采集工作台");
 let mainWindow;
 let accountRegistry;
 let aiService;
+let imageModelService;
 let appUpdates;
 let directMessages;
 let creators;
@@ -1045,7 +1049,10 @@ async function activateAccount(accountId, persist = true) {
   const context = requireContext(accountId);
   if (persist) await accountRegistry.setActive(context.id);
   activeAccountId = context.id;
-  for (const candidate of accountContexts.values()) candidate.view.setVisible(candidate.id === context.id);
+  for (const candidate of accountContexts.values()) {
+    candidate.view.setVisible(candidate.id === context.id);
+    if (candidate !== context) layoutCreatorPane(candidate, null);
+  }
   mainWindow.contentView.addChildView(context.view);
   context.view.setBounds(browserBounds);
   context.view.setVisible(true);
@@ -1132,9 +1139,11 @@ async function createWindow() {
     });
   }
   if (!creators) {
+    const createCreatorWindow = createCreatorWorkerFactory({ BrowserWindow });
     creators = createCreatorDiscovery({
       requireContext,
-      createSearchWorker: createCreatorWorkerFactory({ BrowserWindow }),
+      createSearchWorker: createCreatorWindow,
+      createProfilePane: (context) => createCreatorPane({ WebContentsView, window: mainWindow, context }),
       publishAccount: (context) => { publishAccountStatus(context); publishAccountsChanged(); },
       onProgress: (state) => sendToRenderer("creators:progress", state),
     });
@@ -1147,11 +1156,21 @@ async function createWindow() {
       fetchImpl: (url, options) => net.fetch(url, options),
     });
   }
+  if (!imageModelService) {
+    imageModelService = new AiService({
+      profile: "image", filePath: path.join(app.getPath("userData"), "image-model-settings.json"),
+      safeStorage, fetchImpl: (url, options) => net.fetch(url, options),
+    });
+  }
   if (!appUpdates) {
+    const signedMac = app.isPackaged && process.platform === "darwin" && require("node:child_process").spawnSync(
+      "/usr/bin/codesign", ["--verify", "--strict", "-R=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists", path.resolve(path.dirname(process.execPath), "../..")], { timeout: 5000 }
+    ).status === 0;
     appUpdates = new AppUpdates({
       version: app.getVersion(),
       isPackaged: app.isPackaged,
-      updater: app.isPackaged && process.platform === "win32" ? require("electron-updater").autoUpdater : undefined,
+      signedMac,
+      updater: app.isPackaged && (process.platform === "win32" || signedMac) ? require("electron-updater").autoUpdater : undefined,
       settingsPath: path.join(app.getPath("userData"), "update-settings.json"),
       fetchImpl: (url, options) => net.fetch(url, options),
       openRelease: (url) => shell.openExternal(url),
@@ -1204,7 +1223,13 @@ async function createWindow() {
   mainWindow.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) cancelRendererAi();
   });
-  mainWindow.webContents.on("render-process-gone", cancelRendererAi);
+  mainWindow.webContents.on("render-process-gone", () => {
+    cancelRendererAi();
+    for (const context of accountContexts.values()) layoutCreatorPane(context, null);
+  });
+  mainWindow.webContents.on("did-start-loading", () => {
+    for (const context of accountContexts.values()) layoutCreatorPane(context, null);
+  });
   mainWindow.webContents.once("destroyed", () => aiService?.cancelForSender(rendererId));
   mainWindow.webContents.on("did-finish-load", publishAccountsChanged);
   if (rendererDevUrl) mainWindow.loadURL(rendererDevUrl);
@@ -1279,6 +1304,15 @@ ipcMain.handle("ai:list-models", (event) => {
   assertMainRenderer(event);
   return requireAiService().listModels();
 });
+for (const [channel, method] of [["get-settings", "getSettings"], ["save-settings", "saveSettings"], ["list-models", "listModels"]]) {
+  ipcMain.handle(`image-model:${channel}`, (event, payload) => {
+    assertMainRenderer(event);
+    if (!imageModelService) throw new Error("生图服务尚未初始化");
+    if (method !== "saveSettings") return imageModelService[method]();
+    const { baseUrl, model, apiKey } = payload || {};
+    return imageModelService.saveSettings({ baseUrl, model, apiKey });
+  });
+}
 ipcMain.handle("ai:analyze", (event, payload) => {
   assertMainRenderer(event);
   const sender = event.sender;
@@ -1354,6 +1388,20 @@ ipcMain.handle("browser:operate-note", async (event, payload) => {
   assertMainRenderer(event);
   return operateNote(requireContext(payload?.accountId), payload?.task);
 });
+ipcMain.handle("note-clone:detail", async (event, payload) => {
+  assertMainRenderer(event);
+  const context = requireContext(payload?.accountId);
+  if (context.platform !== "xhs" || context.id !== activeAccountId) throw new Error("请选择对应的小红书账号");
+  return withForegroundNavigation(context, () => readNoteDetail(context, payload.note, findLiveNoteUrl));
+});
+ipcMain.handle("note-clone:export", async (event, payload) => {
+  assertMainRenderer(event);
+  const context = requireContext(payload?.accountId);
+  if (context.platform !== "xhs" || context.id !== activeAccountId) throw new Error("请选择对应的小红书账号");
+  const result = await dialog.showOpenDialog(mainWindow, { title: "选择图文草稿的导出位置", properties: ["openDirectory", "createDirectory"] });
+  if (result.canceled || !result.filePaths.length) return null;
+  return exportDraft(result.filePaths[0], payload.draft);
+});
 for (const [action, handler] of [
   ["collect", (payload) => directMessages.collect(payload.accountId, payload.notes)],
   ["review", (payload) => directMessages.review(payload.accountId, payload.config)],
@@ -1424,6 +1472,20 @@ ipcMain.on("browser:set-bounds", (event, bounds) => {
   try { assertMainRenderer(event); } catch { return; }
   browserBounds = sanitizeBounds(bounds);
   for (const context of accountContexts.values()) context.view.setBounds(browserBounds);
+});
+ipcMain.on("creators:pane-bounds", (event, payload) => {
+  try { assertMainRenderer(event); } catch { return; }
+  if (payload?.accountId !== activeAccountId) return;
+  const context = accountContexts.get(activeAccountId);
+  if (!context || context.disposed || context.platform !== "xhs") return;
+  const bounds = payload.bounds && sanitizeBounds(payload.bounds);
+  layoutCreatorPane(context, bounds?.width > 1 && bounds.height > 1 ? bounds : null);
+});
+ipcMain.handle("creators:pane-back", (event, accountId) => {
+  assertMainRenderer(event);
+  const context = requireContext(accountId);
+  if (context.id !== activeAccountId || !context.creatorPaneBounds || context.foregroundOperation?.active || !context.creatorPane || context.creatorPane.isDestroyed()) return false;
+  return context.creatorPane.back();
 });
 ipcMain.on("window:set-data-dashboard-open", (event, open) => {
   try { assertMainRenderer(event); } catch { return; }

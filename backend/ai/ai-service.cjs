@@ -216,6 +216,13 @@ function apiKeyRequired(baseUrl) {
   return !isLoopbackHostname(new URL(normalizeBaseUrl(baseUrl)).hostname);
 }
 
+function imageServiceBase(value) {
+  if (typeof value !== "string" || !value.trim()) throw new AiServiceError("INVALID_SETTINGS", "请填写生图服务地址");
+  const url = new URL(normalizeBaseUrl(value));
+  url.pathname = url.pathname.replace(/\/(?:images\/(?:generations|edits)|models)$/i, "");
+  return url.href.replace(/\/$/, "");
+}
+
 function normalizeModel(value) {
   const model = compactText(value || DEFAULT_MODEL, 160);
   if (!model || /[\r\n\u0000]/.test(model)) throw new AiServiceError("INVALID_SETTINGS", "AI 模型名称无效");
@@ -1029,6 +1036,7 @@ function makeRecommendationMessages(topics, needs, candidates) {
 class AiService {
   constructor({
     filePath,
+    profile = "llm",
     safeStorage,
     fetchImpl,
     now = () => Date.now(),
@@ -1053,6 +1061,7 @@ class AiService {
     }
     if (typeof fetchImpl !== "function") throw new Error("AI 服务需要 fetch 实现");
     this.filePath = filePath;
+    this.imageProfile = profile === "image";
     this.safeStorage = safeStorage;
     this.fetchImpl = fetchImpl;
     this.now = now;
@@ -1098,12 +1107,12 @@ class AiService {
         catch (error) {
           if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
         }
-        let baseUrl = DEFAULT_BASE_URL;
-        let model = DEFAULT_MODEL;
+        let baseUrl = this.imageProfile ? "" : DEFAULT_BASE_URL;
+        let model = this.imageProfile ? "" : DEFAULT_MODEL;
         let wireApi = DEFAULT_WIRE_API;
         let reasoningEffort = DEFAULT_REASONING_EFFORT;
-        try { baseUrl = normalizeBaseUrl(parsed?.baseUrl || DEFAULT_BASE_URL); } catch { /* restore the safe default */ }
-        try { model = normalizeModel(parsed?.model || DEFAULT_MODEL); } catch { /* restore the safe default */ }
+        try { baseUrl = this.imageProfile ? imageServiceBase(parsed?.baseUrl) : normalizeBaseUrl(parsed?.baseUrl || DEFAULT_BASE_URL); } catch { /* restore the safe default */ }
+        try { if (!this.imageProfile || parsed?.model) model = normalizeModel(parsed?.model || DEFAULT_MODEL); } catch { /* restore the safe default */ }
         try { wireApi = normalizeWireApi(parsed?.wireApi || DEFAULT_WIRE_API); } catch { /* restore the safe default */ }
         try { reasoningEffort = normalizeReasoningEffort(parsed?.reasoningEffort || DEFAULT_REASONING_EFFORT); } catch { /* restore the safe default */ }
         this.settings = {
@@ -1122,6 +1131,13 @@ class AiService {
   }
 
   _publicSettings(settings) {
+    if (this.imageProfile) return {
+      baseUrl: settings.baseUrl,
+      model: settings.model,
+      hasApiKey: Boolean(settings.encryptedApiKey),
+      apiKeyRequired: !settings.baseUrl || apiKeyRequired(settings.baseUrl),
+      encryptionAvailable: this.encryptionAvailable(),
+    };
     return {
       baseUrl: settings.baseUrl,
       model: settings.model,
@@ -1154,13 +1170,15 @@ class AiService {
 
   async saveSettings(payload = {}) {
     const current = await this._loadSettings();
-    const nextBaseUrl = normalizeBaseUrl(typeof payload.baseUrl === "string" ? payload.baseUrl : current.baseUrl);
-    const endpointOriginChanged = new URL(nextBaseUrl).origin !== new URL(current.baseUrl).origin;
+    const base = typeof payload.baseUrl === "string" ? payload.baseUrl : current.baseUrl;
+    const nextBaseUrl = this.imageProfile ? imageServiceBase(base) : normalizeBaseUrl(base);
+    const endpointOriginChanged = !current.baseUrl || new URL(nextBaseUrl).origin !== new URL(current.baseUrl).origin;
+    const model = typeof payload.model === "string" ? payload.model : current.model;
     const next = {
       ...current,
       version: SETTINGS_VERSION,
       baseUrl: nextBaseUrl,
-      model: normalizeModel(typeof payload.model === "string" ? payload.model : current.model),
+      model: this.imageProfile && !model.trim() ? "" : normalizeModel(model),
       wireApi: normalizeWireApi(typeof payload.wireApi === "string" ? payload.wireApi : current.wireApi),
       reasoningEffort: normalizeReasoningEffort(typeof payload.reasoningEffort === "string" ? payload.reasoningEffort : current.reasoningEffort),
       updatedAt: this.now(),
@@ -1183,6 +1201,7 @@ class AiService {
 
   async _credentials() {
     const settings = await this._loadSettings();
+    if (this.imageProfile && !settings.baseUrl) throw new AiServiceError("INVALID_SETTINGS", "请先保存生图服务地址");
     if (!settings.encryptedApiKey) {
       if (!apiKeyRequired(settings.baseUrl)) return { settings, apiKey: "" };
       throw new AiServiceError("API_KEY_MISSING", "请先配置 AI 服务 API Key");

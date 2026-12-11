@@ -6,6 +6,8 @@ release-*/
 .npm-cache/
 .vite/
 .cache/
+.local-tools/
+.local-data/
 coverage/
 .nyc_output/
 
@@ -26,6 +28,8 @@ coverage/
 multi-accounts.json
 ai-settings.json
 ai-settings.json*.tmp
+image-model-settings.json*
+direct-message-ledger.json*
 multi-accounts.json*.tmp
 update-settings.json
 update-settings.json.tmp
@@ -57,7 +61,6 @@ Preferences
 .vscode/
 
 # Internal design and QA evidence
-AGENTS.md
 references/
 design-options/
 public/assets/xhs-search-reference.jpg

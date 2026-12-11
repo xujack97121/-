@@ -20,10 +20,17 @@ Never replace an EXE without regenerating and rechecking its matching
 Never commit account sessions, collection data, API keys, build caches, or
 GitHub credentials.
 
-Windows online updates use `electron-updater` with SHA-512 verification.
-The app checks automatically but downloads and installs only on user request.
-Installation is blocked during capture, automation, or AI analysis.
-macOS currently links to the official release installer because the project
-does not yet have an Apple distribution signing identity.
+Locally, `npm run package:mac` stages an arm64 app in a temporary directory,
+replaces the single installation in `/Applications` and launches an isolated
+preview. Do not distribute or launch `.app` copies from `release/`.
+
+Windows and Developer ID-signed macOS installs use `electron-updater`.
+Scheduled checks also download available updates; installation still requires
+confirmation and is blocked while capture, automation or AI analysis is active.
+Configure GitHub Actions secrets `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD` and
+variable `MAC_CSC_NAME` for signed macOS releases. The signed job publishes a ZIP,
+its blockmap, `latest-mac.yml`, and a DMG; verify their hashes before publication.
+Without the identity, CI publishes only the macOS installer. Ad-hoc installations
+must upgrade manually from the official release page; never bypass Gatekeeper.
 
 Versions before v2.0.6 require one manual upgrade to enable in-app updates.

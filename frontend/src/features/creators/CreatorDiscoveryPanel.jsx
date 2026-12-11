@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconAlertCircle, IconCircleCheck, IconExternalLink, IconLoader2, IconMessageCircle, IconPlayerStop, IconSearch, IconUserCircle, IconUsers } from "@tabler/icons-react";
-import { CREATOR_FOLLOWER_PRESETS, EMPTY_CREATOR_SNAPSHOT, creatorCountLabel, mergeCreatorSnapshot, normalizeCreatorState, validateCreatorSearch } from "./creator-discovery.js";
+import { CREATOR_FOLLOWER_PRESETS, EMPTY_CREATOR_SNAPSHOT, creatorCards, creatorCountLabel, mergeCreatorSnapshot, normalizeCreatorState, validateCreatorSearch } from "./creator-discovery.js";
 import "./creator-discovery.css";
 
 const EVIDENCE_LABELS = { profile: "简介", tag: "公开标签", note: "内容样本" };
+const CARD_LABELS = { pending: "待核验", matched: "已核验匹配", insufficient: "证据不足", rejected: "不符合条件" };
 function CreatorEvidence({ relevance }) {
   const renderEvidence = (entries) => entries.map((entry, index) => <div className="creator-evidence-row" key={`${entry.kind}-${index}`}>
     <dt>{EVIDENCE_LABELS[entry.kind]}</dt><dd><p>{entry.text}</p><small>命中：{entry.terms.join("、")}</small></dd>
@@ -24,6 +25,7 @@ export function CreatorDiscoveryPanel({ accountId, desktopMode, state, setState,
   const [failure, setFailure] = useState(null);
   const [navigationFailure, setNavigationFailure] = useState("");
   const [opening, setOpening] = useState("");
+  const [matchedOnly, setMatchedOnly] = useState(false);
   const accountRef = useRef(accountId);
   const setterRef = useRef(setState);
   const snapshotRef = useRef(snapshot);
@@ -64,6 +66,7 @@ export function CreatorDiscoveryPanel({ accountId, desktopMode, state, setState,
     navigationLock.current = false;
     setPending("");
     setOpening("");
+    setMatchedOnly(false);
     setFailure(null);
     setNavigationFailure("");
     const receive = (next) => { if (!disposed && next?.accountId === accountId) accept(next); };
@@ -94,6 +97,7 @@ export function CreatorDiscoveryPanel({ accountId, desktopMode, state, setState,
       return;
     }
     if (!supported) { setFailure({ message: "找达人需要使用新版桌面软件" }); return; }
+    setMatchedOnly(false);
     const owner = accountId;
     const requestGeneration = ++generation.current;
     searchLock.current = true;
@@ -153,7 +157,7 @@ export function CreatorDiscoveryPanel({ accountId, desktopMode, state, setState,
       } else throw new Error(`当前桌面版本不支持打开${labels[kind]}`);
     } catch (error) {
       if (mounted.current && owner === accountRef.current && requestGeneration === navigationGeneration.current) {
-        const message = error.message || `打开${labels[kind]}失败，请重试`;
+        const message = error.message?.replace(/^Error invoking remote method 'creators:[^']+': (?:Error: )?/, "") || `打开${labels[kind]}失败，请重试`;
         setNavigationFailure(message);
         notify?.(message, "error");
       }
@@ -166,6 +170,8 @@ export function CreatorDiscoveryPanel({ accountId, desktopMode, state, setState,
   };
   const invalid = (field) => failure?.field === field ? { "aria-invalid": true, "aria-describedby": fieldErrorId } : {};
   const stageLabel = snapshot.stage === "checking" ? "核验公开主页与内容" : "发现候选作者";
+  const cards = creatorCards(snapshot);
+  const visibleCards = matchedOnly ? cards.filter((card) => card.outcome === "matched") : cards;
   const emptyLabel = snapshot.needsRecheck ? "历史结果需要重新核验"
     : active ? snapshot.stage === "checking" ? "正在核验候选作者，尚无已核验匹配达人" : "正在发现候选作者"
     : snapshot.phase === "completed" ? snapshot.candidates === 0 ? "没有发现候选作者"
@@ -181,7 +187,7 @@ export function CreatorDiscoveryPanel({ accountId, desktopMode, state, setState,
           <legend>查找达人</legend>
           <div className="creator-query-row">
             <label className="creator-keyword">行业关键词<input aria-label="行业关键词" ref={(node) => { fields.current.keyword = node; }} value={config.keyword} maxLength={160} onChange={(event) => change({ keyword: event.target.value })} {...invalid("keyword")} /></label>
-            <label>最多 <select aria-label="搜索达人数" ref={(node) => { fields.current.limit = node; }} value={config.limit} onChange={(event) => change({ limit: event.target.value })} {...invalid("limit")}>{[20, 30, 50, 100].map((limit) => <option value={limit} key={limit}>{limit} 人</option>)}</select></label>
+            <label>匹配上限 <select aria-label="搜索达人数" ref={(node) => { fields.current.limit = node; }} value={config.limit} onChange={(event) => change({ limit: event.target.value })} {...invalid("limit")}>{[20, 30, 50, 100].map((limit) => <option value={limit} key={limit}>{limit} 人</option>)}</select></label>
             {!active && <button className="button primary" type="submit" disabled={searchLocked || !supported}><IconSearch size={16} aria-hidden="true" />查找达人</button>}
           </div>
           <div className="creator-filter-row">
@@ -196,7 +202,8 @@ export function CreatorDiscoveryPanel({ accountId, desktopMode, state, setState,
         {failure?.field && <p className="creator-error" id={fieldErrorId} role="alert"><IconAlertCircle size={16} aria-hidden="true" />{failure.message}</p>}
       </form>
       <div className="creator-results-heading">
-        <div className="creator-result-count"><IconUsers size={17} aria-hidden="true" /><strong>已核验匹配 {snapshot.creators.length} 位达人</strong></div>
+        <div className="creator-result-count"><IconUsers size={17} aria-hidden="true" /><strong>达人卡片 {cards.length} 张</strong><span>已核验匹配 {snapshot.creators.length} 位达人</span></div>
+        {cards.length > 0 && <label className="creator-match-filter"><input type="checkbox" checked={matchedOnly} onChange={(event) => setMatchedOnly(event.target.checked)} />只看已匹配</label>}
         {active && <button className="button" type="button" disabled={Boolean(pending)} onClick={stop}><IconPlayerStop size={15} aria-hidden="true" />{pending === "stop" ? "正在停止" : "停止查找"}</button>}
         {snapshot.phase === "paused" && desktopMode && <button className="button" type="button" disabled={navigationLocked} onClick={() => openPage("task")}><IconExternalLink size={15} aria-hidden="true" />{opening === "task:" ? "打开中" : "检查任务页面"}</button>}
         {(active || snapshot.candidates > 0 || snapshot.checked > 0) && <div className="creator-verification-progress" aria-label="达人核验进度">
@@ -211,13 +218,14 @@ export function CreatorDiscoveryPanel({ accountId, desktopMode, state, setState,
         {navigationFailure && <p className="creator-error creator-navigation-error" role="alert" aria-label="达人页面打开失败"><IconAlertCircle size={16} aria-hidden="true" />{navigationFailure}</p>}
       </div>
       <ul className="creator-list" aria-label="达人列表">
-        {snapshot.creators.map((creator) => <li className="creator-card" key={creator.userId}>
+        {visibleCards.map((creator) => <li className="creator-card" key={creator.userId}>
           <div className="creator-avatar"><IconUserCircle size={36} aria-hidden="true" />{creator.avatarUrl && <img src={creator.avatarUrl} alt="" width="44" height="44" loading="lazy" referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.hidden = true; }} />}</div>
           <div className="creator-card-content">
-            <div className="creator-card-heading"><h2>{creator.nickname}</h2><div className="creator-followers"><strong>{creatorCountLabel(creator.followers, creator.followerLabel)}</strong><span>粉丝</span></div></div>
-            <div className="creator-identity"><span>小红书号：{creator.redId || creator.userId}</span>{creator.location && <span>{creator.location}</span>}</div>
-            <p className="creator-description">{creator.description || "暂无公开简介"}</p>
-            <CreatorEvidence relevance={creator.relevance} />
+            <div className="creator-card-heading"><h2 title={creator.nickname}>{creator.nickname}</h2><span className={`creator-card-status is-${creator.outcome}`}>{active && creator.userId === snapshot.checkingId ? "核验中" : creator.outcome === "pending" && !active ? "未核验" : CARD_LABELS[creator.outcome]}</span></div>
+            <div className="creator-followers"><strong>{creator.followers === null && creator.outcome === "pending" ? "待补充" : creatorCountLabel(creator.followers, creator.followerLabel)}</strong><span>粉丝</span></div>
+            <div className="creator-identity"><span title={creator.redId || creator.userId}>{creator.redId ? `小红书号：${creator.redId}` : `用户 ID：${creator.userId}`}</span>{creator.location && <span>{creator.location}</span>}</div>
+            {creator.description && <p className="creator-description" title={creator.description}>{creator.description}</p>}
+            {creator.relevance && <details className="creator-card-evidence"><summary>查看匹配依据</summary><CreatorEvidence relevance={creator.relevance} /></details>}
             {(creator.likes !== null || creator.noteCount !== null) && <div className="creator-stats">{creator.likes !== null && <span>获赞 {creatorCountLabel(creator.likes)}</span>}{creator.noteCount !== null && <span>笔记 {creatorCountLabel(creator.noteCount)}</span>}</div>}
           </div>
           <div className="creator-card-actions">
@@ -225,7 +233,7 @@ export function CreatorDiscoveryPanel({ accountId, desktopMode, state, setState,
             <button className="button creator-message-button" type="button" aria-label={`私信达人 ${creator.nickname}`} disabled={navigationLocked || !desktopMode} onClick={() => openPage("conversation", creator)}>{opening === `conversation:${creator.userId}` ? <IconLoader2 size={16} className="creator-spinner" aria-hidden="true" /> : <IconMessageCircle size={16} aria-hidden="true" />}{opening === `conversation:${creator.userId}` ? "打开中" : "私信"}</button>
           </div>
         </li>)}
-        {!snapshot.creators.length && <li className="creator-empty">{active ? <IconLoader2 size={28} className="creator-spinner" aria-hidden="true" /> : <IconUsers size={28} aria-hidden="true" />}<strong>{emptyLabel}</strong></li>}
+        {!visibleCards.length && <li className="creator-empty">{active ? <IconLoader2 size={28} className="creator-spinner" aria-hidden="true" /> : <IconUsers size={28} aria-hidden="true" />}<strong>{matchedOnly && cards.length ? "暂无已核验匹配的达人，取消「只看已匹配」可查看候选卡片" : emptyLabel}</strong></li>}
       </ul>
     </section>
   );

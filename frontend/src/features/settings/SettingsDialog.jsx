@@ -58,17 +58,20 @@ function aiEndpointPreview(baseUrl, wireApi) {
   }
 }
 
-function AiSettingsModal({ settings, draft, setDraft, busy, result, error, modelCatalog, modelQuery, setModelQuery, onClose, onSave, onTest, onLoadModels, initialTab, accountName, muted, onMuted, available, loading, loadFailed, updates }) {
-  const [tab, setTab] = useState(initialTab);
-  const dialogRef = useRef(null);
-  const closeRef = useRef(null);
-  const modalBusy = Boolean(busy || modelCatalog?.busy);
-  const dirty = draft.baseUrl.trim() !== String(settings?.baseUrl || "").trim()
+const settingsTabs = [{ id: 'general', label: '通用' }, { id: 'ai', label: 'LLM 文案模型' }, { id: 'image', label: 'AI 生图模型' }];
+
+function hasChanges({ settings, draft }) {
+  return draft.baseUrl.trim() !== String(settings?.baseUrl || "").trim()
     || draft.model.trim() !== String(settings?.model || "").trim()
     || draft.wireApi !== (settings?.wireApi === "responses" ? "responses" : "chat_completions")
-    || draft.reasoningEffort !== String(settings?.reasoningEffort || "")
-    || Boolean(draft.apiKey.trim())
-    || draft.clearApiKey;
+    || draft.reasoningEffort !== String(settings?.reasoningEffort || "") || Boolean(draft.apiKey.trim()) || draft.clearApiKey;
+}
+
+function AiSettingsModal({ settings, draft, setDraft, busy, result, error, modelCatalog, modelQuery, setModelQuery, onClose, onSave, onTest, onLoadModels, tab, setTab, anyDirty, modalBusy, accountName, muted, onMuted, available, loading, loadFailed, updates }) {
+  const image = tab === 'image';
+  const dialogRef = useRef(null);
+  const closeRef = useRef(null);
+  const dirty = hasChanges({ settings, draft });
   const providerDirty = draft.baseUrl.trim() !== String(settings?.baseUrl || "").trim()
     || draft.wireApi !== (settings?.wireApi === "responses" ? "responses" : "chat_completions")
     || Boolean(draft.apiKey.trim())
@@ -113,7 +116,7 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
 
   const close = () => {
     if (modalBusy) return;
-    if (dirty && !window.confirm("AI 设置尚未保存，放弃修改并关闭？")) return;
+    if (anyDirty && !window.confirm("模型设置尚未保存，放弃修改并关闭？")) return;
     onClose();
   };
   closeRef.current = close;
@@ -154,26 +157,28 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
         <div className="settings-tabs" role="tablist" aria-label="设置分类" onKeyDown={(event) => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
-          const next = event.key === "Home" ? "general" : event.key === "End" ? "ai" : tab === "ai" ? "general" : "ai";
+          const index = settingsTabs.findIndex(item => item.id === tab);
+          const next = settingsTabs[event.key === 'Home' ? 0 : event.key === 'End' ? settingsTabs.length - 1 : (index + (event.key === 'ArrowLeft' ? -1 : 1) + settingsTabs.length) % settingsTabs.length].id;
           setTab(next);
           dialogRef.current.querySelector(`#settings-tab-${next}`)?.focus();
         }}>
-          {[{ id: "general", label: "通用" }, { id: "ai", label: "AI 服务" }].map((item) => <button key={item.id} id={`settings-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`settings-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} onClick={() => setTab(item.id)}>{item.label}</button>)}
+          {settingsTabs.map((item) => <button key={item.id} id={`settings-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`settings-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} onClick={() => setTab(item.id)}>{item.label}</button>)}
         </div>
         <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" hidden={tab !== "general"} className="settings-general">
           <div className="settings-row"><div><strong>网页静音</strong><small>{accountName || "当前账号"}</small></div><input aria-label="网页静音" type="checkbox" role="switch" checked={muted} onChange={(event) => onMuted(event.target.checked)} /></div>
           <AppUpdatesSettings updates={updates} />
         </div>
-        <div id="settings-panel-ai" role="tabpanel" aria-labelledby="settings-tab-ai" hidden={tab !== "ai"}>
+        <div key={image ? 'image' : 'llm'} id={image ? 'settings-panel-image' : 'settings-panel-ai'} role="tabpanel" aria-labelledby={image ? 'settings-tab-image' : 'settings-tab-ai'} hidden={tab === 'general'}>
+        <p className="settings-unavailable">{image ? '所有账号共用此生图配置。复刻图片需选用支持参考图输入的模型；服务商和密钥可与 LLM 不同。' : '所有账号共用此文本模型。沿用已有 AI 配置，不影响原有分析功能。'}</p>
         {!available && <p className="settings-unavailable" role="status">AI 服务配置仅在桌面版可用。</p>}
         {loading && <p className="settings-unavailable" role="status">正在读取设置…</p>}
         <fieldset className="ai-settings-body" disabled={!available || loadFailed || loading || modalBusy}>
           <label className="ai-setting-field">
             <span>服务地址 / 中转地址</span>
             <input value={draft.baseUrl} onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))} placeholder="https://api.example.com" autoComplete="off" />
-            <small>可填写根域名、/v1 地址或完整接口地址；根域名会自动补全 /v1。</small>
+            <small>{image ? '填写兼容图像接口的服务根地址或 /v1 地址；模型列表为可选功能，也可手填模型 ID。' : '可填写根域名、/v1 地址或完整接口地址；根域名会自动补全 /v1。'}</small>
           </label>
-          <fieldset className="ai-wire-api-field">
+          {!image && <><fieldset className="ai-wire-api-field">
             <legend>接口协议</legend>
             <div className="ai-wire-api-options">
               <button className={draft.wireApi === "responses" ? "active" : ""} type="button" onClick={() => setDraft((current) => ({ ...current, wireApi: "responses" }))}>Responses API</button>
@@ -181,7 +186,7 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
             </div>
             <small>按中转站提供的 wire_api 选择；wire_api = responses 时选择 Responses API。</small>
           </fieldset>
-          <div className="ai-endpoint-preview"><span>实际请求地址</span><output>{endpointPreview}</output></div>
+          <div className="ai-endpoint-preview"><span>实际请求地址</span><output>{endpointPreview}</output></div></>}
           <div className="ai-setting-field ai-model-setting-field">
             <div className="ai-setting-label-row">
               <label htmlFor="ai-model-name">模型</label>
@@ -228,7 +233,7 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
               {modelCatalog?.endpointUrl && <small className="ai-model-catalog-source">来源：{modelCatalog.endpointUrl}</small>}
             </section>
           )}
-          <label className="ai-setting-field">
+          {!image && <label className="ai-setting-field">
             <span>推理强度</span>
             <select value={draft.reasoningEffort} onChange={(event) => setDraft((current) => ({ ...current, reasoningEffort: event.target.value }))}>
               <option value="">跟随模型默认值</option>
@@ -239,7 +244,7 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
               <option value="xhigh">XHigh</option>
             </select>
             <small>对应 model_reasoning_effort；强度越高通常耗时越长。</small>
-          </label>
+          </label>}
           <div className="ai-setting-field ai-api-key-field">
             <div className="ai-setting-label-row">
               <label htmlFor="ai-api-key">API Key</label>
@@ -295,21 +300,21 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
           )}
           <div className="ai-privacy-note">
             <IconShieldLock size={19} stroke={1.6} />
-            <p><strong>发送范围与作用边界</strong>运行分析时会向所配置服务商发送笔记标题和评论正文。账号 ID、用户 ID、昵称、原始链接和本地 evidenceRef 不会发送；{draft.wireApi === "responses" ? "Responses API 请求固定携带 store = false。" : "Chat Completions 没有统一的关闭存储参数，服务端留存策略以中转站为准。"}AI 结果只进入辅助洞察区，不会回写基础统计与图表。</p>
+            {image ? <p><strong>仅配置，不生成</strong>保存设置不会上传参考图或调用生图模型。「获取模型列表」只读取服务商的模型目录，不代表模型已经通过图像生成验证。</p> : <p><strong>发送范围与作用边界</strong>运行分析时会向所配置服务商发送笔记标题和评论正文。账号 ID、用户 ID、昵称、原始链接和本地 evidenceRef 不会发送；{draft.wireApi === "responses" ? "Responses API 请求固定携带 store = false。" : "Chat Completions 没有统一的关闭存储参数，服务端留存策略以中转站为准。"}AI 结果只进入辅助洞察区，不会回写基础统计与图表。</p>}
           </div>
           {settings?.encryptionAvailable === false && <div className="ai-settings-warning"><IconAlertCircle size={15} />当前系统无法使用安全密钥存储，桌面端不会明文保存 API Key。</div>}
         </fieldset>
         </div>
-        {tab === "ai" && (error || result) && <div className="settings-feedback">
+        {tab !== 'general' && (error || result) && <div className="settings-feedback">
           {error && <div className="ai-settings-error" role="alert"><IconAlertCircle size={15} />{error}</div>}
           {result && <div className="ai-settings-success" role="status"><IconCircleCheck size={15} />{result}</div>}
         </div>}
-        {tab === "ai" && <footer>
+        {tab !== 'general' && <footer>
           <span>{dirty ? "有尚未保存的修改" : configured ? "配置已保存" : "等待完整配置"}</span>
-          <button className="button" type="button" onClick={() => onTest(dirty)} disabled={!available || loadFailed || loading || modalBusy || !canTestDraft} title={dirty ? "保存当前修改后测试连接" : "测试已保存的配置"}>
+          {!image && <button className="button" type="button" onClick={() => onTest(dirty)} disabled={!available || loadFailed || loading || modalBusy || !canTestDraft} title={dirty ? "保存当前修改后测试连接" : "测试已保存的配置"}>
             {busy === "test" ? <IconLoader2 className="spin" size={15} /> : <IconTestPipe size={15} />}{busy === "test" ? "正在测试" : dirty ? "保存并测试" : "测试连接"}
-          </button>
-          <button className="button primary" type="button" onClick={onSave} disabled={!available || loadFailed || loading || modalBusy || !draft.baseUrl.trim() || !draft.model.trim()}>
+          </button>}
+          <button className="button primary" type="button" onClick={onSave} disabled={!available || loadFailed || loading || modalBusy || !draft.baseUrl.trim() || (!image && !draft.model.trim())}>
             {busy === "save" ? <IconLoader2 className="spin" size={15} /> : <IconCircleCheck size={15} />}保存设置
           </button>
         </footer>}
@@ -319,8 +324,7 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
 }
 
 
-export function SettingsDialog({ onClose, onSaved, accountName, muted, onMuted, initialTab = "ai", updates }) {
-  const aiApi = globalThis.collectorDesktop?.ai;
+function useModelSettings(aiApi, onSaved) {
   const [aiSettings, setAiSettings] = useState(null);
   const [aiSettingsDraft, setAiSettingsDraft] = useState(() => settingsDraftOf());
   const [aiSettingsBusy, setAiSettingsBusy] = useState("");
@@ -391,7 +395,8 @@ export function SettingsDialog({ onClose, onSaved, accountName, muted, onMuted, 
       setAiModelCatalog(emptyAiModelCatalog());
       setAiModelQuery("");
     }
-    if (Object.hasOwn(payload, "apiKey") && !payload.apiKey) setAiSettingsResult("设置已保存，API Key 已清除。");
+    if (!nextSettings.model) setAiSettingsResult("服务地址已保存。可获取模型列表或手填生图模型名称，然后再次保存。");
+    else if (Object.hasOwn(payload, "apiKey") && !payload.apiKey) setAiSettingsResult("设置已保存，API Key 已清除。");
     else if (nextSettings.hasApiKey) setAiSettingsResult("设置已保存，API Key 已加密保留，关闭或重启后仍会继续使用。");
     else setAiSettingsResult("设置已保存，当前未配置 API Key。");
     onSaved?.();
@@ -442,33 +447,24 @@ export function SettingsDialog({ onClose, onSaved, accountName, muted, onMuted, 
     }
   };
 
-  return (
-      <AiSettingsModal
-        updates={updates}
-        initialTab={initialTab}
-        accountName={accountName}
-        muted={muted}
-        onMuted={onMuted}
-        available={Boolean(aiApi?.getSettings && aiApi?.saveSettings)}
-        loading={loading}
-        loadFailed={loadFailed}
-        settings={aiSettings}
-        draft={aiSettingsDraft}
-        setDraft={(update) => {
+  return {
+        available: Boolean(aiApi?.getSettings && aiApi?.saveSettings), loading, loadFailed,
+        settings: aiSettings, draft: aiSettingsDraft,
+        setDraft: (update) => {
           setAiSettingsDraft(update);
           setAiSettingsError("");
           setAiSettingsResult("");
-        }}
-        busy={aiSettingsBusy}
-        result={aiSettingsResult}
-        error={aiSettingsError}
-        modelCatalog={aiModelCatalog}
-        modelQuery={aiModelQuery}
-        setModelQuery={setAiModelQuery}
-        onClose={onClose}
-        onSave={saveAiSettings}
-        onTest={testAiConnection}
-        onLoadModels={loadAiModels}
-      />
-  );
+        },
+        busy: aiSettingsBusy, result: aiSettingsResult, error: aiSettingsError,
+        modelCatalog: aiModelCatalog, modelQuery: aiModelQuery, setModelQuery: setAiModelQuery,
+        onSave: saveAiSettings, onTest: testAiConnection, onLoadModels: loadAiModels,
+  };
+}
+
+export function SettingsDialog({ onSaved, initialTab = 'ai', ...props }) {
+  const [tab, setTab] = useState(initialTab);
+  const llm = useModelSettings(globalThis.collectorDesktop?.ai, onSaved);
+  const image = useModelSettings(globalThis.collectorDesktop?.imageModel, onSaved);
+  return <AiSettingsModal {...props} {...(tab === 'image' ? image : llm)} tab={tab} setTab={setTab}
+    anyDirty={hasChanges(llm) || hasChanges(image)} modalBusy={Boolean(llm.busy || image.busy || llm.modelCatalog.busy || image.modelCatalog.busy)} />;
 }

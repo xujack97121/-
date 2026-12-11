@@ -11,7 +11,7 @@ export const CREATOR_FOLLOWER_PRESETS = [
 
 export const EMPTY_CREATOR_SNAPSHOT = {
   accountId: "", runId: "", revision: 0, phase: "idle", active: false,
-  keyword: "", creators: [], scanned: 0, message: "", stage: "",
+  keyword: "", creators: [], candidateCards: [], checkingId: "", scanned: 0, message: "", stage: "",
   candidates: 0, checked: 0, rejected: 0, insufficient: 0, relevanceVersion: 2, needsRecheck: false,
 };
 
@@ -69,9 +69,10 @@ function publicProfile(value, userId) {
       || url.username || url.password || url.port || url.hash
       || url.pathname.replace(/\/$/, "").toLowerCase() !== `/user/profile/${userId}`) return "";
     const profile = new URL(`/user/profile/${userId}`, "https://www.xiaohongshu.com");
-    for (const key of ["xsec_token", "xsec_source"]) {
+    for (const key of ["xsec_token", "xsec_source", "channel_type", "parent_page_channel_type"]) {
       const parameter = url.searchParams.get(key);
-      if (parameter && parameter.length <= 2000) profile.searchParams.set(key, parameter);
+      if (url.searchParams.getAll(key).length === 1 && parameter && parameter.length <= 2048
+        && (key === "xsec_token" || /^[a-zA-Z0-9_-]{1,64}$/.test(parameter))) profile.searchParams.set(key, parameter);
     }
     return profile.href;
   } catch { return ""; }
@@ -101,16 +102,30 @@ export function normalizeCreatorSnapshot(raw = {}) {
     if (creator?.relevance) creators.set(creator.userId, creator);
   }
   const phase = PHASES.has(raw.phase) ? raw.phase : "idle";
+  const candidateCards = new Map();
+  for (const row of (Array.isArray(raw.candidateCards) ? raw.candidateCards : []).slice(0, 120)) {
+    const creator = normalizeCreator(row, raw.keyword);
+    if (!creator) continue;
+    const outcome = ["rejected", "insufficient"].includes(row.outcome) ? row.outcome : "pending";
+    candidateCards.set(creator.userId, { ...creator, relevance: null, outcome });
+  }
   return {
     accountId: text(raw.accountId, 160), runId: text(raw.runId, 160),
     revision: count(raw.revision) ?? 0, phase, active: phase === "searching",
     keyword: text(raw.keyword, 160), creators: [...creators.values()],
+    candidateCards: [...candidateCards.values()], checkingId: phase === "searching" && candidateCards.has(raw.checkingId) ? raw.checkingId : "",
     scanned: count(raw.scanned) ?? 0, message: text(raw.message, 1000),
     stage: ["collecting", "checking", "done"].includes(raw.stage) ? raw.stage : phase === "searching" ? "collecting" : "",
     candidates: count(raw.candidates) ?? count(raw.scanned) ?? 0, checked: count(raw.checked) ?? 0,
     rejected: count(raw.rejected) ?? 0, insufficient: count(raw.insufficient) ?? 0,
     relevanceVersion: 2, needsRecheck: raw.needsRecheck === true,
   };
+}
+
+export function creatorCards(snapshot) {
+  const cards = new Map(snapshot.candidateCards.map((card) => [card.userId, card]));
+  for (const creator of snapshot.creators) cards.set(creator.userId, { ...creator, outcome: "matched" });
+  return [...cards.values()];
 }
 
 export function normalizeCreatorState(raw = {}) {

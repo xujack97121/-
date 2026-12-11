@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconChartBar,
-  IconCircleCheck,
+  IconCopy,
   IconChevronDown,
   IconDots,
   IconDownload,
@@ -26,12 +26,16 @@ import {
 import { randomizeComment } from "../features/comments/comment-randomizer.js";
 import { normalizeNoteTime, noteMatchesTimeRange } from "../features/comments/comment-time-filter.js";
 import { CommentsPanel } from "../features/comments/CommentsPanel.jsx";
-import { buildCommentCollectionIndex, commentCollectionState, commentNoteId, commentNoteLink, removeCommentCards, updateCommentTaskStatus } from "../features/comments/comment-notes.js";
+import { NoteClonePanel } from "../features/note-clone/NoteClonePanel.jsx";
+import { DRAFT_LIMIT, fillDraft, newDraft, restoreDrafts } from "../features/note-clone/drafts.js";
+import { buildCommentCollectionIndex, commentNoteId, commentNoteLink, removeCommentCards, updateCommentTaskStatus } from "../features/comments/comment-notes.js";
+import { NotePreviewGallery, NoteSelectAll } from "../features/notes/NotePreviewGallery.jsx";
 import { DEFAULT_OPERATION_INTERVAL_SECONDS, normalizeOperationIntervalSeconds, randomizeOperationInterval } from "../features/operations/operation-interval.js";
 import { actionResultLabel, isActionComplete, taskTimingLabel } from "../features/operations/operation-status.js";
 import { DirectMessagePanel } from "../features/operations/DirectMessagePanel.jsx";
 import { DEFAULT_DM_CONFIG, normalizeDmConfig } from "../features/operations/direct-messages.js";
 import { CreatorDiscoveryPanel } from "../features/creators/CreatorDiscoveryPanel.jsx";
+import { CreatorPagePane } from "../features/creators/CreatorPagePane.jsx";
 import { DEFAULT_CREATOR_STATE, normalizeCreatorState, restoreCreatorState } from "../features/creators/creator-discovery.js";
 import { AnalyticsPage } from "../features/analytics/AnalyticsPage.jsx";
 import { SettingsDialog } from "../features/settings/SettingsDialog.jsx";
@@ -60,6 +64,7 @@ const tabs = [
   { id: "author", label: "作者笔记", icon: IconUserCircle },
   { id: "creators", label: "找达人", icon: IconUsers },
   { id: "comments", label: "笔记评论", icon: IconMessageCircle },
+  { id: "drafts", label: "笔记草稿", icon: IconCopy },
   { id: "safe", label: "自动化", icon: IconPlayerPlay },
 ];
 
@@ -453,6 +458,7 @@ function createDefaultWorkspace(realMode, platform = "xhs") {
   return {
     platform,
     notes: empty ? [] : demoNotes,
+    drafts: [],
     comments: empty ? [] : demoComments,
     stats: { captures: 0, lastUrl: realMode ? "等待真实页面响应" : "演示数据", updatedAt: Date.now() },
     ui: { activeTab: platform === "douyin" ? "comments" : "search", keyword: platform === "douyin" ? "" : "创业", currentUrl: platformHome(platform), live: false, muted: true },
@@ -485,6 +491,7 @@ function normalizeWorkspace(value, realMode) {
     ...base,
     ...workspace,
     notes: (Array.isArray(workspace.notes) ? workspace.notes : base.notes).map((note) => normalizeNoteTime(note)),
+    drafts: restoreDrafts(workspace.drafts),
     comments: dedupeComments(Array.isArray(workspace.comments) ? workspace.comments : base.comments),
     stats: { ...base.stats, ...(workspace.stats ?? {}) },
     ui: { ...base.ui, ...(workspace.ui ?? {}), live: false },
@@ -535,6 +542,7 @@ function readLegacyWorkspace(realMode, desktopMode) {
 function useCollectorWorkspaces({ desktopMode, extensionMode, accounts, activeAccountId }) {
   const realMode = desktopMode || extensionMode;
   const [workspaces, setWorkspaces] = useState(() => readStoredWorkspaces(realMode));
+  const [storageFailed, setStorageFailed] = useState(false);
   const activeAccountRef = useRef(activeAccountId);
   const accountsRef = useRef(accounts);
   const migrationAttemptedRef = useRef(false);
@@ -574,10 +582,13 @@ function useCollectorWorkspaces({ desktopMode, extensionMode, accounts, activeAc
   }, [accounts, activeAccountId, desktopMode, realMode]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try { localStorage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(workspaces)); } catch { /* keep the live in-memory workspace */ }
-    }, 180);
-    return () => window.clearTimeout(timer);
+    const persist = () => {
+      try { localStorage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(workspaces)); setStorageFailed(false); }
+      catch { setStorageFailed(true); }
+    };
+    const timer = window.setTimeout(persist, 180);
+    window.addEventListener("pagehide", persist);
+    return () => { window.clearTimeout(timer); window.removeEventListener("pagehide", persist); };
   }, [workspaces]);
 
   useEffect(() => {
@@ -673,6 +684,7 @@ function useCollectorWorkspaces({ desktopMode, extensionMode, accounts, activeAc
 
   return {
     workspaces,
+    storageFailed,
     workspace,
     updateWorkspace,
     removeWorkspace,
@@ -968,13 +980,14 @@ function AccountDialog({ dialog, busy, onCancel, onSubmit }) {
   );
 }
 
-function BrowserPane({ account, keyword, currentUrl, live, muted, extensionMode, desktopMode, navigationBusy = false, onHome, onReload, onMuted }) {
+function BrowserPane({ account, keyword, currentUrl, live, muted, extensionMode, desktopMode, navigationBusy = false, onHome, onReload, onMuted, onReturnToCards }) {
   const site = platformLabel(account);
   const browserMode = desktopMode ? "桌面浏览器" : extensionMode ? "当前浏览器" : "不可采集";
   const accountLabel = account?.name || (extensionMode ? "当前浏览器" : "预览账号");
   return (
     <section className="browser-pane" aria-label="浏览器预览">
       <div className="browser-toolbar">
+        {onReturnToCards && <button type="button" className="button creator-return" onClick={onReturnToCards}>返回达人卡片</button>}
         <span className="browser-label" title={`${accountLabel} · ${browserMode}`}><StatusDot active={live || account?.loginPhase === "logged-in"} phase={live ? "running" : account?.loginPhase} /><span>{desktopMode ? site : "网页预览"}</span><em>{!desktopMode && !extensionMode ? "演示" : ""}</em></span>
         <div className="browser-actions">
           <button type="button" className="icon-button" onClick={onHome} disabled={navigationBusy} title={`返回${site}首页`} aria-label={`返回${site}首页`}><IconHome size={16} stroke={1.8} /></button>
@@ -1040,46 +1053,15 @@ function NoteContextMenu({ menu, rows, selected, onClose, onSelectAll, onClearSe
   );
 }
 
-function NotesTable({ rows, selected, setSelected, onOpenLink, onQueueComments, onQueueOperations, onCollectComments, commentStarting, activeCommentNoteId, commentCollectionIndex, onViewComments }) {
+function NoteResults({ rows, selected, setSelected, onQueueComments, onQueueOperations, ...cardActions }) {
   const [menu, setMenu] = useState(null);
   const toggleAll = (checked) => setSelected(checked ? new Set(rows.map((row) => row.id)) : new Set());
   return (
     <>
-      <div className="table-wrap">
-        <table className="notes-table">
-          <thead>
-            <tr>
-              <th className="check"><input aria-label="全选" type="checkbox" checked={rows.length > 0 && rows.every((row) => selected.has(row.id))} onChange={(event) => toggleAll(event.target.checked)} /></th>
-              <th className="number">序号</th><th className="author-col">作者</th><th className="title-col">标题</th><th className="comment-action-col">评论</th><th className="link-col">链接</th><th className="likes">点赞</th><th className="type">类型</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, index) => {
-              const collection = commentCollectionState(row, commentCollectionIndex, { starting: commentStarting, activeNoteId: activeCommentNoteId });
-              const collected = collection.kind === "collected";
-              return <tr
-                key={row.id}
-                className={selected.has(row.id) ? "selected" : ""}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setMenu({ row, x: event.clientX, y: event.clientY });
-                }}
-              >
-                <td className="check"><input aria-label={`选择 ${row.title}`} type="checkbox" checked={selected.has(row.id)} onChange={(event) => setSelected((previous) => { const next = new Set(previous); event.target.checked ? next.add(row.id) : next.delete(row.id); return next; })} /></td>
-                <td className="number">{index + 1}</td><td title={row.author}>{row.author}</td><td className="note-title" title={row.title}>{row.title}</td>
-                <td className="comment-action-col"><button className={`button quiet compact is-${collection.kind}`} type="button" disabled={Boolean(commentStarting) || collection.kind === "collecting"}
-                  aria-label={`${collected ? "查看评论" : collection.label}：${row.title}`}
-                  title={collected ? `已采集 ${collection.count.toLocaleString()} 条评论，点击查看` : collection.kind === "failed" || collection.kind === "stopped" ? `${collection.label}，点击重新采集` : collection.label}
-                  onClick={() => collected ? onViewComments(row) : onCollectComments(row)}>
-                  {collected ? <IconCircleCheck size={14} aria-hidden="true" /> : <IconMessageCircle size={14} aria-hidden="true" />}{collection.label}
-                </button></td>
-                <td className="link-col"><a className="note-link" href={row.link} target="_blank" rel="noreferrer" title={row.link} aria-label={`打开笔记：${row.title}`} onClick={(event) => onOpenLink?.(event, row)}><IconExternalLink size={16} aria-hidden="true" /></a></td><td className="likes">{row.likes}</td><td className="type">{row.type}</td>
-              </tr>;
-            })}
-            {!rows.length && <tr><td className="empty" colSpan="8">还没有符合条件的数据</td></tr>}
-          </tbody>
-        </table>
-      </div>
+      <NotePreviewGallery rows={rows} selected={selected} setSelected={setSelected} {...cardActions} onContext={(event, row) => {
+        event.preventDefault();
+        setMenu({ row, x: event.clientX, y: event.clientY });
+      }} />
       <NoteContextMenu
         menu={menu}
         rows={rows}
@@ -1094,7 +1076,7 @@ function NotesTable({ rows, selected, setSelected, onOpenLink, onQueueComments, 
   );
 }
 
-function SearchPanel({ accountId, accountName, capture, data, state, setState, keyword, setKeyword, setCurrentUrl, live, setLive, notify, openNote, onQueueComments, onQueueOperations, onCollectComments, commentStarting, activeCommentNoteId, commentCollectionIndex, onViewComments }) {
+function SearchPanel({ accountId, accountName, capture, data, state, setState, keyword, setKeyword, setCurrentUrl, live, setLive, notify, openNote, onQueueComments, onQueueOperations, onCollectComments, commentStarting, activeCommentNoteId, commentCollectionIndex, onViewComments, onClone }) {
   const { limit = 100, minLikes = 0, type = "全部", timeRange = "all" } = state;
   const searchCapture = capture?.kind === "notes" ? capture : null;
   const collectionActive = data.desktopMode ? Boolean(searchCapture?.active) : live;
@@ -1179,6 +1161,7 @@ function SearchPanel({ accountId, accountName, capture, data, state, setState, k
         </fieldset>
       </div>
       <div className="action-row">
+        <NoteSelectAll rows={filtered} selected={selected} setSelected={setSelected} />
         <strong className="result-count">{filtered.length} 条笔记<span> / 共 {data.notes.length} 条</span></strong>
         {selected.size > 0 && <span className="selection-count">已选 {selected.size}</span>}
         {filtered.some((note) => selected.has(note.id)) && <>
@@ -1194,12 +1177,12 @@ function SearchPanel({ accountId, accountName, capture, data, state, setState, k
         </ActionMenu>
         <input className="visually-hidden" ref={fileRef} type="file" accept=".csv,text/csv" onChange={(event) => importRows(event.target.files?.[0])} />
       </div>
-      <NotesTable rows={filtered} selected={selected} setSelected={setSelected} onOpenLink={openNote} onQueueComments={onQueueComments} onQueueOperations={onQueueOperations} onCollectComments={onCollectComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={onViewComments} />
+      <NoteResults key={accountId} rows={filtered} selected={selected} setSelected={setSelected} onOpenLink={openNote} onQueueComments={onQueueComments} onQueueOperations={onQueueOperations} onCollectComments={onCollectComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={onViewComments} onClone={onClone} />
     </div>
   );
 }
 
-function AuthorPanel({ accountId, accountName, data, state, setState, setCurrentUrl, setLive, notify, openNote, onQueueComments, onQueueOperations, onCollectComments, commentStarting, activeCommentNoteId, commentCollectionIndex, onViewComments }) {
+function AuthorPanel({ accountId, accountName, data, state, setState, setCurrentUrl, setLive, notify, openNote, onQueueComments, onQueueOperations, onCollectComments, commentStarting, activeCommentNoteId, commentCollectionIndex, onViewComments, onClone }) {
   const { url = PROFILE_URL, tasks = [], intervalSeconds = 3 } = state;
   const setTasks = (value) => setState((current) => ({ ...current, tasks: typeof value === "function" ? value(current.tasks ?? []) : value }));
   const authorNotes = data.notes.filter((note) => note.source === "作者");
@@ -1252,8 +1235,8 @@ function AuthorPanel({ accountId, accountName, data, state, setState, setCurrent
           {data.desktopMode && <button className="button" onClick={() => { callDesktop("stopTask", accountId); setLive(false); }}>停止采集</button>}
         </fieldset>
       </div>
-      <div className="action-row"><strong>作者笔记 <span className="selection-count">{authorNotes.length} 条</span></strong><span className="spacer" /><button className="button" onClick={() => downloadCsv(`${accountName}-作者笔记.csv`, authorNotes, [{ key: "author", label: "作者" }, { key: "title", label: "标题" }, { key: "link", label: "笔记链接" }, { key: "likes", label: "点赞数" }, { key: "type", label: "类型" }])}><IconDownload size={16} aria-hidden="true" />导出</button></div>
-      <NotesTable rows={authorNotes} selected={selected} setSelected={setSelected} onOpenLink={openNote} onQueueComments={onQueueComments} onQueueOperations={onQueueOperations} onCollectComments={onCollectComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={onViewComments} />
+      <div className="action-row"><NoteSelectAll rows={authorNotes} selected={selected} setSelected={setSelected} /><strong>作者笔记 <span className="selection-count">{authorNotes.length} 条</span></strong><span className="spacer" /><button className="button" onClick={() => downloadCsv(`${accountName}-作者笔记.csv`, authorNotes, [{ key: "author", label: "作者" }, { key: "title", label: "标题" }, { key: "link", label: "笔记链接" }, { key: "likes", label: "点赞数" }, { key: "type", label: "类型" }])}><IconDownload size={16} aria-hidden="true" />导出</button></div>
+      <NoteResults key={accountId} rows={authorNotes} selected={selected} setSelected={setSelected} onOpenLink={openNote} onQueueComments={onQueueComments} onQueueOperations={onQueueOperations} onCollectComments={onCollectComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={onViewComments} onClone={onClone} />
     </div>
   );
 }
@@ -1468,7 +1451,11 @@ export function App() {
   const [runtimeStatuses, setRuntimeStatuses] = useState({});
   const [commentStartingByAccount, setCommentStartingByAccount] = useState({});
   const [creatorOpeningByAccount, setCreatorOpeningByAccount] = useState({});
+  const [creatorPreviewAccount, setCreatorPreviewAccount] = useState("");
+  const [creatorPaneName, setCreatorPaneName] = useState("");
   const commentStartLocks = useRef(new Set());
+  const detailLocks = useRef(new Set());
+  const [readingDraft, setReadingDraft] = useState({});
   const creatorForegroundLocks = useRef(new Set());
   const toastTimerRef = useRef(null);
   const accountsRef = useRef(accounts);
@@ -1529,7 +1516,7 @@ export function App() {
     try { localStorage.setItem(ACCOUNT_CACHE_STORAGE_KEY, JSON.stringify({ accounts, activeAccountId })); } catch { /* backend remains the source of truth */ }
   }, [accounts, activeAccountId, desktopMode]);
 
-  const { workspaces, workspace, updateWorkspace, removeWorkspace, data } = useCollectorWorkspaces({ desktopMode, extensionMode, accounts, activeAccountId });
+  const { workspaces, workspace, storageFailed, updateWorkspace, removeWorkspace, data } = useCollectorWorkspaces({ desktopMode, extensionMode, accounts, activeAccountId });
   const activeAccount = accounts.find((account) => account.id === activeAccountId) ?? accounts[0] ?? null;
   const accountName = activeAccount?.name || "当前账号";
   const platform = platformOf(activeAccount);
@@ -1564,6 +1551,7 @@ export function App() {
   const setUi = (patch, accountId = activeAccountId) => setWorkspaceSection("ui", patch, accountId);
   const setActiveTab = (value) => setUi({ activeTab: value });
   const openWorkbenchTab = (value) => {
+    setCreatorPreviewAccount("");
     setAnalysisAccountId(null);
     setActiveTab(value);
   };
@@ -1573,7 +1561,37 @@ export function App() {
   const setCommentTasks = (value) => setWorkspaceList("commentTasks", value);
   const setOperationTasks = (value) => setWorkspaceList("operationTasks", value);
   const panelNotify = (message, type = "info") => notifyForAccount(activeAccountId, message, type);
+  const draftBusy = Boolean(creatorNavigationBusy || workspace.ui.live || activeAccount?.operationActive);
+  const changeDraft = (id, updater) => updateWorkspace(activeAccountId, current => current.drafts.some(item => item.sourceId === id) ? {
+    ...current, drafts: current.drafts.map(item => item.sourceId === id ? updater(item) : item),
+  } : current);
+  const readDraft = async draft => {
+    if (!desktop?.noteClone || detailLocks.current.has(activeAccountId) || draftBusy) return;
+    detailLocks.current.add(activeAccountId);
+    setReadingDraft(previous => ({ ...previous, [activeAccountId]: draft.sourceId }));
+    try {
+      const result = await desktop.noteClone.detail(activeAccountId, { id: draft.sourceId, link: draft.link });
+      changeDraft(draft.sourceId, current => fillDraft(current, result));
+    } catch (error) {
+      changeDraft(draft.sourceId, current => ({ ...current, notice: `详情未补齐，现有草稿已保留。${String(error.message).split('Error: ').pop().split('https://')[0]}` }));
+    } finally {
+      detailLocks.current.delete(activeAccountId);
+      setReadingDraft(previous => ({ ...previous, [activeAccountId]: '' }));
+    }
+  };
+  const cloneNote = note => {
+    if (!note.id) return panelNotify('这条记录没有笔记 ID，无法克隆。', 'error');
+    const existing = workspace.drafts.find(item => item.sourceId === note.id);
+    if (!existing && workspace.drafts.length >= DRAFT_LIMIT) return panelNotify(`草稿已满（${DRAFT_LIMIT} 条），请先导出或删除不需要的草稿。`, 'error');
+    const draft = existing || newDraft(note);
+    if (!existing && draftBusy) draft.notice = '账号任务进行中，已保留列表信息。任务结束后可点「补读详情」。';
+    updateWorkspace(activeAccountId, current => ({ ...current, drafts: current.drafts.some(item => item.sourceId === draft.sourceId) ? current.drafts : [draft, ...current.drafts], ui: { ...current.ui, activeTab: 'drafts', selectedDraft: draft.sourceId } }));
+    if (!existing) readDraft(draft);
+  };
+  const selectedDraft = workspace.drafts.find(item => item.sourceId === workspace.ui.selectedDraft) || workspace.drafts[0];
   const analysisOpen = analysisAccountId !== null;
+  const previewOpen = Boolean(creatorPreviewAccount && creatorPreviewAccount === activeAccountId && activeTab === "creators" && !analysisOpen);
+  const paneOpen = previewOpen && typeof desktop?.creators?.setPaneBounds === "function";
 
   useEffect(() => {
     for (const account of accounts) {
@@ -1627,7 +1645,7 @@ export function App() {
 
   useEffect(() => {
     if (!desktopMode || !activeAccountId) return undefined;
-    if (analysisOpen || settingsTab) {
+    if (analysisOpen || settingsTab || paneOpen || accountDialog) {
       desktop.setBrowserBounds({ x: 0, y: 0, width: 1, height: 1 });
       return undefined;
     }
@@ -1647,7 +1665,7 @@ export function App() {
     window.addEventListener("resize", updateBounds);
     const frame = requestAnimationFrame(updateBounds);
     return () => { observer.disconnect(); window.removeEventListener("resize", updateBounds); cancelAnimationFrame(frame); };
-  }, [activeAccountId, analysisOpen, desktop, desktopMode, settingsTab]);
+  }, [activeAccountId, analysisOpen, desktop, desktopMode, settingsTab, accountDialog, paneOpen]);
 
   useEffect(() => {
     if (!desktopMode || typeof desktop?.setDataDashboardOpen !== "function") return;
@@ -1657,6 +1675,7 @@ export function App() {
   const switchAccount = async (accountId) => {
     if (!accountId || accountId === activeAccountId) return;
     try {
+      setCreatorPreviewAccount("");
       if (desktopMode && typeof accountApi?.switch === "function") await accountApi.switch(accountId);
       setActiveAccountId(accountId);
     } catch (error) {
@@ -1788,15 +1807,21 @@ export function App() {
     if (!accountsRef.current.some((account) => account.id === accountId)) throw new Error("目标账号已移除");
     if (creatorForegroundLocks.current.has(accountId)) throw new Error("当前账号正在打开达人页面，请稍候");
     creatorForegroundLocks.current.add(accountId);
+    setCreatorPreviewAccount(accountId);
+    setCreatorPaneName(creator.nickname);
     setCreatorOpeningByAccount((previous) => ({ ...previous, [accountId]: kind }));
     try {
       const result = await api[method](accountId, creator);
       if (result?.status !== "opened") throw new Error(result?.message || result?.reason || (kind === "profile" ? "尚未确认目标达人的主页" : "尚未确认目标达人的私信会话"));
       if (accountsRef.current.some((account) => account.id === accountId)) {
-        setWorkspaceSection("ui", { currentUrl: result.url || result.profileUrl || creator.profileUrl }, accountId);
+        if (result.target === "window") setCreatorPreviewAccount((owner) => owner === accountId ? "" : owner);
+        else if (result.target !== "pane") setWorkspaceSection("ui", { currentUrl: result.url || result.profileUrl || creator.profileUrl }, accountId);
         notifyForAccount(accountId, kind === "profile" ? `已打开“${creator.nickname}”的主页。` : `已打开与“${creator.nickname}”的私信会话。`, "success");
       }
       return result;
+    } catch (error) {
+      if (!api.setPaneBounds) setCreatorPreviewAccount((owner) => owner === accountId ? "" : owner);
+      throw error;
     } finally {
       creatorForegroundLocks.current.delete(accountId);
       setCreatorOpeningByAccount((previous) => {
@@ -1944,10 +1969,11 @@ export function App() {
           onRefresh={refreshAccountStatus}
           onSettings={() => setSettingsTab("ai")}
         />
+        <button className="icon-button" type="button" title="全局设置" aria-label="全局设置" onClick={() => setSettingsTab('ai')}><IconSettings size={17} /></button>
       </header>
       <nav className="tabs" aria-label="采集模块">{visibleTabs.map(({ icon: Icon, ...tab }) => <button key={tab.id} type="button" className={activeTab === tab.id ? "active" : ""} aria-current={activeTab === tab.id ? "page" : undefined} disabled={tab.disabled || !activeAccountId} onClick={() => openWorkbenchTab(tab.id)}><Icon size={17} stroke={1.8} aria-hidden="true" />{tab.label}</button>)}</nav>
-      <div className="workspace">
-        {!analysisOpen && <BrowserPane account={activeAccount} keyword={keyword} currentUrl={currentUrl} live={live} muted={muted} extensionMode={data.extensionMode} desktopMode={data.desktopMode} navigationBusy={browserNavigationBusy} onHome={goHome} onReload={reloadBrowser} onMuted={setMuted} />}
+      <div className={`workspace${paneOpen ? " creator-pane-open" : previewOpen ? " creator-preview-open" : ""}`}>
+        {!analysisOpen && <BrowserPane account={activeAccount} keyword={keyword} currentUrl={currentUrl} live={live} muted={muted} extensionMode={data.extensionMode} desktopMode={data.desktopMode} navigationBusy={browserNavigationBusy} onHome={goHome} onReload={reloadBrowser} onMuted={setMuted} onReturnToCards={creatorPreviewAccount && creatorPreviewAccount === activeAccountId && activeTab === "creators" ? () => setCreatorPreviewAccount("") : null} />}
         <section className="workbench">
           {analysisMounted && (
             <div className="analysis-route" hidden={!analysisOpen}>
@@ -1969,14 +1995,18 @@ export function App() {
             <>
               {platform !== "douyin" && <>
               <div className="panel-route" hidden={activeTab !== "safe"}><AutomationPanel accountId={activeAccountId} data={data} state={workspace.operation} setState={(value) => setWorkspaceSection("operation", value)} dmConfig={workspace.directMessages} setDmConfig={(value) => setWorkspaceSection("directMessages", value)} accountBusy={Boolean(activeAccount?.operationActive)} captureBusy={Boolean(activeAccount?.capture?.active && activeAccount?.operationKind !== "direct-message")} tasks={operationTasks} setTasks={setOperationTasks} setCurrentUrl={setCurrentUrl} setLive={setLive} notify={panelNotify} openNote={openNote} /></div>
-              <div className="panel-route" hidden={activeTab !== "search"}><SearchPanel accountId={activeAccountId} accountName={accountName} capture={activeAccount?.capture} data={data} state={workspace.search} setState={(value) => setWorkspaceSection("search", value)} keyword={keyword} setKeyword={setKeyword} setCurrentUrl={setCurrentUrl} live={live} setLive={setLive} notify={panelNotify} openNote={openNote} onQueueComments={queueComments} onQueueOperations={queueOperations} onCollectComments={collectNoteComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={viewCollectedComments} /></div>
-              <div className="panel-route" hidden={activeTab !== "author"}><AuthorPanel accountId={activeAccountId} accountName={accountName} data={data} state={workspace.author} setState={(value) => setWorkspaceSection("author", value)} setCurrentUrl={setCurrentUrl} setLive={setLive} notify={panelNotify} openNote={openNote} onQueueComments={queueComments} onQueueOperations={queueOperations} onCollectComments={collectNoteComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={viewCollectedComments} /></div>
+              <div className="panel-route" hidden={activeTab !== "search"}><SearchPanel accountId={activeAccountId} accountName={accountName} capture={activeAccount?.capture} data={data} state={workspace.search} setState={(value) => setWorkspaceSection("search", value)} keyword={keyword} setKeyword={setKeyword} setCurrentUrl={setCurrentUrl} live={live} setLive={setLive} notify={panelNotify} openNote={openNote} onQueueComments={queueComments} onQueueOperations={queueOperations} onCollectComments={collectNoteComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={viewCollectedComments} onClone={cloneNote} /></div>
+              <div className="panel-route" hidden={activeTab !== "author"}><AuthorPanel accountId={activeAccountId} accountName={accountName} data={data} state={workspace.author} setState={(value) => setWorkspaceSection("author", value)} setCurrentUrl={setCurrentUrl} setLive={setLive} notify={panelNotify} openNote={openNote} onQueueComments={queueComments} onQueueOperations={queueOperations} onCollectComments={collectNoteComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={viewCollectedComments} onClone={cloneNote} /></div>
+              {activeTab === 'drafts' && <div className="panel-route"><NoteClonePanel key={`${activeAccountId}:${selectedDraft?.sourceId}`} drafts={workspace.drafts} selectedId={selectedDraft?.sourceId} accountId={activeAccountId} accountName={accountName} busy={draftBusy} readingId={readingDraft[activeAccountId]} storageFailed={storageFailed}
+                onSelect={id => setUi({ selectedDraft: id })} onChange={changeDraft} onDelete={id => setWorkspaceList('drafts', rows => rows.filter(item => item.sourceId !== id))} onSearch={() => openWorkbenchTab('search')}
+                onRead={readDraft} onSource={openNote} onPublishPage={desktopMode ? () => callDesktop('navigate', activeAccountId, 'https://creator.xiaohongshu.com/publish/publish').catch(() => panelNotify('未能打开发布页，请检查网络或账号状态。', 'error')) : null} /></div>}
               <div className="panel-route" hidden={activeTab !== "creators"}><CreatorDiscoveryPanel key={activeAccountId} accountId={activeAccountId} desktopMode={data.desktopMode} state={workspace.creators} setState={(value) => setWorkspaceSection("creators", value)} busy={creatorNavigationBusy} navigationBusy={creatorNavigationBusy} notify={panelNotify} onOpenProfile={openCreatorProfile} onOpenConversation={openCreatorConversation} onOpenTaskPage={openCreatorTaskPage} /></div>
               </>}
               <div className="panel-route" hidden={activeTab !== "comments"}><CommentsPanel key={activeAccountId} accountId={activeAccountId} accountName={accountName} data={data} state={workspace.commentsPanel} setState={(value) => setWorkspaceSection("commentsPanel", value)} tasks={commentTasks} onStart={collectNoteComments} onStop={stopCommentCollection} onOpen={openCommentNote} activeNoteId={activeCommentNoteId} starting={commentStarting} notify={panelNotify} downloadCsv={downloadCsv} active={activeTab === "comments"} settingsRevision={settingsRevision} runtimeStatus={runtimeStatuses[activeAccountId]} onConfigure={() => setSettingsTab("ai")} /></div>
             </>
           ))}
         </section>
+        {paneOpen && <CreatorPagePane accountId={activeAccountId} nickname={creatorPaneName} api={desktop.creators} busy={Boolean(creatorOpeningByAccount[activeAccountId])} hidden={Boolean(settingsTab || accountDialog || dashboardOpen)} onClose={() => setCreatorPreviewAccount("")} notify={panelNotify} />}
       </div>
       <footer className="statusbar"><span className="account-status" title={accountName}><StatusDot active={live || activeAccount?.loginPhase === "logged-in"} phase={live ? "running" : activeAccount?.loginPhase} />{live ? `${accountName} · 运行中` : `${accountName} · ${activePhase}`}</span><span>{desktopMode ? `${loggedInCount} 个账号已登录${runningCount ? ` · ${runningCount} 个运行中` : ""}` : "演示模式 · 采集需桌面版"}</span><span className="status-grow" title="每个账号的页面、采集结果和操作队列独立存储，不导出 Cookie">本地存储 · 账号隔离</span></footer>
       {dashboardOpen && !analysisOpen && (

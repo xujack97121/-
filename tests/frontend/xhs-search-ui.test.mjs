@@ -77,13 +77,13 @@ try {
   assert.equal(new URL(first.task.url).pathname, "/search_result/");
   assert.equal(new URL(first.task.url).searchParams.get("keyword"), "乙女");
   await page.getByRole("tab", { name: /测试账号 B/ }).click();
-  assert.equal(await page.locator(".notes-table tbody tr").filter({ hasText: "测试账号 A的采集结果" }).count(), 0);
+  assert.equal(await page.locator(".note-preview-card").filter({ hasText: "测试账号 A的采集结果" }).count(), 0);
   await page.evaluate(() => { qa.fail = true; });
   await start.click();
   await page.locator(".toast.error").filter({ hasText: "启动失败：未进入指定的采集页面" }).waitFor();
   assert.ok(await start.isEnabled());
   assert.equal(await page.getByRole("button", { name: "停止", exact: true }).isEnabled(), false);
-  assert.equal(await page.locator(".notes-table tbody tr").filter({ hasText: "采集结果" }).count(), 0);
+  assert.equal(await page.locator(".note-preview-card").filter({ hasText: "采集结果" }).count(), 0);
   await page.screenshot({ path: fileURLToPath(new URL("failed-start.png", output)), animations: "disabled" });
   await page.evaluate(() => { qa.fail = false; });
   await start.click();

@@ -68,7 +68,7 @@ function releaseRedirectVersion(response) {
 }
 
 class AppUpdates {
-  constructor({ version, isPackaged, platform = process.platform, updater, settingsPath, fetchImpl, releaseRedirectImpl, openRelease, beforeInstall, onState = () => {} }) {
+  constructor({ version, isPackaged, platform = process.platform, signedMac = false, updater, settingsPath, fetchImpl, releaseRedirectImpl, openRelease, beforeInstall, onState = () => {} }) {
     this.updater = updater;
     this.settingsPath = settingsPath;
     this.fetchImpl = fetchImpl;
@@ -82,7 +82,7 @@ class AppUpdates {
     this.listeners = [];
     this.state = {
       currentVersion: version,
-      mode: !isPackaged ? "development" : platform === "win32" ? "automatic" : "manual",
+      mode: !isPackaged ? "development" : platform === "win32" || (platform === "darwin" && signedMac) ? "automatic" : "manual",
       status: "idle",
       autoCheck: true,
       latestVersion: "",
@@ -143,7 +143,8 @@ class AppUpdates {
     clearTimeout(this.timer);
     if (!this.state.autoCheck || this.state.mode === "development") return;
     this.timer = setTimeout(async () => {
-      await this.check();
+      const checked = await this.check();
+      if (this.state.autoCheck && checked.mode === "automatic" && checked.status === "available") await this.download();
       this.schedule();
     }, delay);
     this.timer.unref?.();
