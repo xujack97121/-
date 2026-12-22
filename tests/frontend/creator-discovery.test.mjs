@@ -1,14 +1,8 @@
 import assert from "node:assert/strict";
-import { CREATOR_FOLLOWER_PRESETS, DEFAULT_CREATOR_STATE, creatorCards, creatorCountLabel, mergeCreatorSnapshot, normalizeCreator, normalizeCreatorRelevance, normalizeCreatorSnapshot, normalizeCreatorState, restoreCreatorState, validateCreatorSearch } from "../../frontend/src/features/creators/creator-discovery.js";
+import { CREATOR_FOLLOWER_PRESETS, DEFAULT_CREATOR_STATE, creatorCards, creatorCountLabel, mergeCreatorSnapshot, normalizeCreator, normalizeCreatorSnapshot, normalizeCreatorState, restoreCreatorState, validateCreatorSearch } from "../../frontend/src/features/creators/creator-discovery.js";
 
 const userId = "65b200000000000000000001";
-const relevance = { version: 2, keyword: "护肤", userId, status: "matched", matched: true, label: "资料与内容相符",
-  tags: ["护肤"], matchedNotes: 2, totalNotes: 4, evidence: [
-    { kind: "profile", text: "分享护肤成分与真实体验", terms: ["护肤"] },
-    { kind: "note", noteId: "65c200000000000000000001", text: "护肤成分研究", terms: ["护肤"] },
-    { kind: "note", noteId: "65c200000000000000000002", text: "护肤体验复盘", terms: ["护肤"] },
-  ] };
-const creator = { userId, profileUrl: `https://www.xiaohongshu.com/user/profile/${userId}`, nickname: "护肤记录", followers: 12000, followerLabel: "1.2万", avatarUrl: "https://sns-avatar-qc.xhscdn.com/avatar/fixture.jpg", relevance };
+const creator = { userId, profileUrl: `https://www.xiaohongshu.com/user/profile/${userId}`, nickname: "护肤记录", followers: 12000, followerLabel: "1.2万", avatarUrl: "https://sns-avatar-qc.xhscdn.com/avatar/fixture.jpg" };
 const search = (patch = {}) => validateCreatorSearch({ ...DEFAULT_CREATOR_STATE, keyword: "  护肤  ", ...patch });
 
 assert.equal(normalizeCreatorState(null).preset, "all");
@@ -44,22 +38,16 @@ assert.equal(normalizeCreator({ ...creator, profileUrl: "https://untrusted.examp
 assert.equal(normalizeCreator({ ...creator, userId: userId + "invalid" }), null);
 assert.equal(normalizeCreator({ ...creator, profileUrl: `https://www.xiaohongshu.com/user/profile/${userId}?xsec_token=public-navigation&xsec_source=pc_search&redirect=blocked` }).profileUrl, creator.profileUrl + "?xsec_token=public-navigation&xsec_source=pc_search");
 assert.equal(normalizeCreatorSnapshot({ keyword: "护肤", creators: [creator, creator, { ...creator, userId: "bad" }] }).creators.length, 1);
-assert.equal(normalizeCreatorSnapshot({ keyword: "家居", creators: [creator] }).creators.length, 0);
-assert.equal(normalizeCreatorSnapshot({ keyword: "护肤", creators: [{ ...creator, relevance: undefined }] }).creators.length, 0);
-assert.equal(normalizeCreatorRelevance({ ...relevance, version: 1 }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, userId: "65b200000000000000000002" }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, status: "insufficient" }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, matched: false }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, evidence: [] }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, evidence: [{ kind: "profile", text: "旅行记录", terms: ["护肤"] }] }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, totalNotes: 9 }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, matchedNotes: 1 }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, evidence: [relevance.evidence[1], relevance.evidence[1]] }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, evidence: relevance.evidence.map((entry) => entry.kind === "note" ? { ...entry, noteId: undefined } : entry) }, userId, "护肤"), null);
-assert.equal(normalizeCreatorRelevance({ ...relevance, evidence: relevance.evidence.map((entry) => entry.kind === "profile" ? { ...entry, noteId: 123 } : entry) }, userId, "护肤").evidence[0].noteId, undefined);
-assert.equal(normalizeCreatorRelevance({ ...relevance, keyword: "AI", evidence: relevance.evidence.map((entry) => ({ ...entry, text: "AI 实践", terms: ["AI"] })) }, userId, " ＡＩ\u200b ").keyword, "AI");
-const current = normalizeCreatorSnapshot({ accountId: "a", runId: "run-a", revision: 5, phase: "searching", stage: "checking", keyword: "护肤", creators: [creator], candidates: 8, checked: 5, rejected: 2, insufficient: 2 });
-assert.deepEqual([current.stage, current.candidates, current.checked, current.rejected, current.insufficient], ["checking", 8, 5, 2, 2]);
+const secondId = "65b200000000000000000002";
+const second = { userId: secondId, profileUrl: "https://www.xiaohongshu.com/user/profile/" + secondId, nickname: "笔记作者", followers: null };
+const current = normalizeCreatorSnapshot({ accountId: "a", runId: "run-a", revision: 5, phase: "searching", keyword: "护肤", creators: [creator], scanned: 1 });
+assert.deepEqual(current.creators.map((card) => card.userId), [userId]);
+const next = mergeCreatorSnapshot(current, { ...current, revision: 6, creators: [creator, second] }, { accountId: "a" });
+assert.equal(next.active, true);
+assert.deepEqual(next.creators.map((card) => card.userId), [userId, secondId]);
+assert.equal(next.creators[1].followers, null);
+assert.deepEqual(creatorCards({ ...next, limit: 1 }), current.creators);
+assert.equal("checked" in current || "stage" in current || "relevance" in current.creators[0], false);
 assert.equal(mergeCreatorSnapshot(current, { ...current, accountId: "b", revision: 9 }, { accountId: "a" }), current);
 assert.equal(mergeCreatorSnapshot(current, { ...current, revision: 4, creators: [] }, { accountId: "a" }), current);
 assert.equal(mergeCreatorSnapshot(current, { ...current, runId: "old-run", revision: 50 }, { accountId: "a" }), current);
@@ -70,27 +58,39 @@ assert.equal(mergeCreatorSnapshot(recovered, { accountId: "a", phase: "idle" }, 
 assert.equal(mergeCreatorSnapshot(current, { ...current, runId: "new-run", revision: 1, creators: [] }, { accountId: "a", allowNewRun: true }).runId, "new-run");
 assert.equal(mergeCreatorSnapshot(current, { ...current, revision: 6, phase: "completed" }, { accountId: "a" }).active, false);
 const restored = restoreCreatorState({ keyword: "护肤", snapshot: current });
-const early = normalizeCreatorSnapshot({ ...current, creators: [], checkingId: userId, candidateCards: [creator, { ...creator, outcome: "matched", followers: null }, { ...creator, profileUrl: "https://invalid.example/" }] });
-assert.deepEqual(creatorCards(early).map((card) => [card.outcome, card.relevance, card.followers]), [["pending", null, null]]);
-assert.equal(early.checkingId, userId);
+const candidates = ["pending", "insufficient", "rejected", "matched"].map((outcome) => ({ ...creator, outcome }));
+const oldSnapshot = { ...current, creators: [], checkingId: userId, candidateCards: candidates };
+const early = normalizeCreatorSnapshot(oldSnapshot);
+assert.deepEqual(creatorCards(oldSnapshot), []);
+assert.deepEqual(early.creators, []);
+assert.equal("checkingId" in early || "candidateCards" in early, false);
+assert.deepEqual(creatorCards({ ...current, creators: candidates.slice(0, 3) }), []);
+assert.deepEqual(creatorCards({ ...current, minFollowers: 12001 }), []);
+assert.deepEqual(creatorCards({ ...current, maxFollowers: 11999 }), []);
+assert.deepEqual(creatorCards({ ...current, minFollowers: 0, creators: [{ ...creator, followers: null }] }), []);
+assert.equal(creatorCards({ ...current, minFollowers: 12000, maxFollowers: 12000 }).length, 1);
 const promoted = creatorCards(normalizeCreatorSnapshot({ ...early, creators: [creator] }));
-assert.deepEqual(promoted.map((card) => [card.userId, card.outcome, card.followers]), [[userId, "matched", 12000]]);
-const paused = normalizeCreatorSnapshot({ ...early, phase: "paused" });
-assert.equal(paused.checkingId, "");
-assert.deepEqual(creatorCards(restoreCreatorState({ snapshot: paused }).snapshot), creatorCards(early));
+assert.deepEqual(promoted.map((card) => [card.userId, card.followers]), [[userId, 12000]]);
+for (const phase of ["paused", "stopped", "completed", "searching"]) {
+  const saved = restoreCreatorState({ snapshot: { ...oldSnapshot, phase, creators: [creator] } }).snapshot;
+  assert.equal("checkingId" in saved || "candidateCards" in saved, false);
+  assert.deepEqual(saved.creators, promoted);
+}
+const noMatch = restoreCreatorState({ snapshot: { ...oldSnapshot, phase: "completed", message: "候选卡片已保留" } }).snapshot;
+assert.deepEqual(noMatch.creators, []);
+assert.doesNotMatch(noMatch.message, /候选卡片/);
 assert.equal(restored.snapshot.phase, "stopped");
 assert.equal(restored.snapshot.active, false);
 assert.equal(restored.snapshot.creators.length, 1);
 assert.equal(restored.snapshot.runId, "run-a");
 assert.equal(normalizeCreatorState({ snapshot: current }).snapshot.phase, "searching", "Live normalization must not interrupt a running search");
-const legacy = restoreCreatorState({ keyword: "家居", preset: "under-1k", snapshot: { ...current, relevanceVersion: undefined, phase: "completed", message: "已匹配旧结果", creators: [{ ...creator, relevance: undefined }] } });
-assert.equal(legacy.keyword, "家居");
+const oldCard = { ...creator, outcome: "matched", relevance: { userId, keyword: "护肤", matched: true } };
+const legacy = restoreCreatorState({ keyword: "护肤", preset: "under-1k", snapshot: { ...current, relevanceVersion: 2, phase: "completed", message: "已核验 1 位作者", creators: [oldCard] } });
+assert.equal(legacy.keyword, "护肤");
 assert.equal(legacy.preset, "under-1k");
-assert.equal(legacy.snapshot.creators.length, 0);
-assert.equal(legacy.snapshot.checked, 0);
-assert.equal(legacy.snapshot.needsRecheck, true);
-assert.equal(legacy.snapshot.message.includes("重新查找"), true);
-assert.equal(legacy.snapshot.message.includes("已匹配旧结果"), false);
+assert.deepEqual(legacy.snapshot.creators, current.creators);
+assert.doesNotMatch(legacy.snapshot.message, /核验/);
+assert.deepEqual(creatorCards({ ...current, keyword: "家居", creators: [oldCard] }), []);
 assert.equal(mergeCreatorSnapshot(legacy.snapshot, { accountId: "a", phase: "idle" }, { accountId: "a", allowNewRun: true }), legacy.snapshot);
 assert.equal(restoreCreatorState({ keyword: "已编辑未搜索", snapshot: { ...current, phase: "completed" } }).snapshot.creators.length, 1, "Match belongs to searched keyword, not unsent input");
-console.log("PASS: creator filters, safe cards, evidence/user/keyword ownership, public progress counts, legacy migration, normalization and account/run/revision guards");
+console.log("PASS: streaming search cards, safe URLs, deduplication, follower bounds, legacy migration and account/run/revision guards");

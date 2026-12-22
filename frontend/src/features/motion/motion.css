@@ -1,0 +1,4 @@
+.task-motion { display: block; flex: none; pointer-events: none; user-select: none; overflow: hidden; }
+.motion-ribbon { width: clamp(98px, 23cqw, 206px); aspect-ratio: 216 / 44; }
+.motion-studio { width: 108px; aspect-ratio: 144 / 100; }
+.task-motion svg { display: block; }

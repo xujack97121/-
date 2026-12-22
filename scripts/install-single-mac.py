@@ -27,7 +27,7 @@ def validate(bundle):
 
 def instances(bundle):
     exe = str(bundle / 'Contents/MacOS' / NAME)
-    rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,command='], text=True)
+    rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,command='], encoding='utf-8', errors='surrogateescape')
     return [int(pid) for pid, cmd in (line.strip().split(None, 1) for line in rows.splitlines() if len(line.split(None, 1)) == 2) if cmd == exe or cmd.startswith(exe + ' ')]
 
 

@@ -18,7 +18,11 @@ const setupPage = async (context) => {
   await page.goto(baseUrl);
   return page;
 };
-const clickTab = (page, name) => page.getByRole("navigation", { name: "采集模块" }).getByRole("button", { name, exact: true }).click();
+const clickTab = async (page, name) => {
+  const collection = ['搜索笔记', '作者笔记'].includes(name);
+  await page.getByRole('navigation', { name: '采集模块' }).getByRole('button', { name: collection ? '笔记采集' : name, exact: true }).click();
+  if (name === '作者笔记') await page.getByRole('navigation', { name: '采集来源' }).getByRole('button', { name }).click();
+};
 const noOverflow = async (page) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
 try {

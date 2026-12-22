@@ -1,95 +1,63 @@
+import { useCollectorWorkspaces } from './useCollectorWorkspaces.js';
+import { callDesktop, mergeQueue, resolveEventAccountId, downloadCsv } from './workbench-utils.js';
+import { AutomationPanel } from '../features/operations/AutomationPanel.jsx';
+import { SearchPanel, AuthorPanel } from '../features/notes/CollectionPanels.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconChartBar,
-  IconCopy,
-  IconChevronDown,
+  IconBolt,
+  IconCards,
+  IconLock,
+  IconSparkles,
+  IconVolumeOff,
   IconDots,
   IconDownload,
-  IconExternalLink,
-  IconFilter,
   IconHome,
   IconLogin2,
   IconPencil,
   IconPlus,
-  IconPlayerPlay,
   IconRefresh,
   IconSearch,
   IconSettings,
   IconMessageCircle,
-  IconUpload,
   IconTrash,
   IconUserCircle,
   IconUsers,
   IconVolume,
   IconX,
 } from "@tabler/icons-react";
-import { randomizeComment } from "../features/comments/comment-randomizer.js";
-import { normalizeNoteTime, noteMatchesTimeRange } from "../features/comments/comment-time-filter.js";
 import { CommentsPanel } from "../features/comments/CommentsPanel.jsx";
 import { NoteClonePanel } from "../features/note-clone/NoteClonePanel.jsx";
-import { DRAFT_LIMIT, fillDraft, newDraft, restoreDrafts } from "../features/note-clone/drafts.js";
-import { buildCommentCollectionIndex, commentNoteId, commentNoteLink, removeCommentCards, updateCommentTaskStatus } from "../features/comments/comment-notes.js";
-import { NotePreviewGallery, NoteSelectAll } from "../features/notes/NotePreviewGallery.jsx";
-import { DEFAULT_OPERATION_INTERVAL_SECONDS, normalizeOperationIntervalSeconds, randomizeOperationInterval } from "../features/operations/operation-interval.js";
-import { actionResultLabel, isActionComplete, taskTimingLabel } from "../features/operations/operation-status.js";
-import { DirectMessagePanel } from "../features/operations/DirectMessagePanel.jsx";
-import { DEFAULT_DM_CONFIG, normalizeDmConfig } from "../features/operations/direct-messages.js";
+import { useNoteClone } from '../features/note-clone/useNoteClone.js';
+import { TaskMotion } from '../features/motion/TaskMotion.jsx';
+import { buildCommentCollectionIndex, commentNoteId, commentNoteLink, updateCommentTaskStatus } from "../features/comments/comment-notes.js";
 import { CreatorDiscoveryPanel } from "../features/creators/CreatorDiscoveryPanel.jsx";
 import { CreatorPagePane } from "../features/creators/CreatorPagePane.jsx";
-import { DEFAULT_CREATOR_STATE, normalizeCreatorState, restoreCreatorState } from "../features/creators/creator-discovery.js";
 import { AnalyticsPage } from "../features/analytics/AnalyticsPage.jsx";
 import { SettingsDialog } from "../features/settings/SettingsDialog.jsx";
 import { useAppUpdates } from "../features/settings/AppUpdates.jsx";
 import { DataDashboard } from "../features/dashboard/DataDashboard.jsx";
 import { platformOf, platformLabel, platformHome } from "../features/platforms/content-platforms.js";
 
-const demoNotes = [
-  { id: "65a2-demo-01", author: "张六千", authorId: "653500d40000", title: "没钱还想创业？互联网是年轻人的第一桶金", link: "https://www.xiaohongshu.com/explore/65a2-demo-01", likes: 2529, type: "视频", time: "2小时前", source: "搜索" },
-  { id: "65a2-demo-02", author: "Yolo Studio", authorId: "65f120d30000", title: "1500 元启动资金，一年时间赚了 30 万", link: "https://www.xiaohongshu.com/explore/65a2-demo-02", likes: 1688, type: "笔记", time: "昨天 10:15", source: "作者" },
-  { id: "65a2-demo-03", author: "石榴商业", authorId: "64ef20c20000", title: "创业 6 年后，整理了这份项目复盘", link: "https://www.xiaohongshu.com/explore/65a2-demo-03", likes: 467, type: "视频", time: "5天前", source: "搜索" },
-  { id: "65a2-demo-04", author: "小红薯研究所", authorId: "66b8a02f0000", title: "从 0 到 1 的内容创业清单", link: "https://www.xiaohongshu.com/explore/65a2-demo-04", likes: 136, type: "笔记", time: "20天前", source: "搜索" },
-  { id: "65a2-demo-05", author: "一页计划", authorId: "6681d1130000", title: "普通人如何判断一个副业是否值得做", link: "https://www.xiaohongshu.com/explore/65a2-demo-05", likes: 73, type: "笔记", time: "5个月前", source: "搜索" },
-  { id: "65a2-demo-06", author: "工作室日志", authorId: "64bd9a720000", title: "小团队经营的三个真实成本", link: "https://www.xiaohongshu.com/explore/65a2-demo-06", likes: 6129, type: "视频", time: "1年前", source: "作者" },
-];
-
-const demoComments = [
-  { id: "comment-demo-01", noteId: "65a2-demo-01", time: "2026-07-28 09:14", nickname: "栗子", content: "这个复盘很有帮助，尤其是成本那一段。", authorId: "5f22••••001", region: "山东" },
-  { id: "comment-demo-02", noteId: "65a2-demo-01", time: "2026-07-28 10:32", nickname: "山风", content: "请问表格模板在哪里可以看到？", authorId: "60a1••••210", region: "江苏" },
-  { id: "comment-demo-03", noteId: "65a2-demo-01", time: "2026-07-29 08:07", nickname: "Mona", content: "先收藏，晚上认真看。", authorId: "6351••••005", region: "上海" },
-  { id: "comment-demo-04", noteId: "65a2-demo-03", time: "2026-07-29 11:40", nickname: "小满", content: "数据说话，比空泛建议实用。", authorId: "6617••••127", region: "浙江" },
-];
-
 const tabs = [
-  { id: "search", label: "搜索笔记", icon: IconSearch },
-  { id: "author", label: "作者笔记", icon: IconUserCircle },
-  { id: "creators", label: "找达人", icon: IconUsers },
+  { id: "search", label: "笔记采集", icon: IconCards },
   { id: "comments", label: "笔记评论", icon: IconMessageCircle },
-  { id: "drafts", label: "笔记草稿", icon: IconCopy },
-  { id: "safe", label: "自动化", icon: IconPlayerPlay },
+  { id: "creators", label: "找达人", icon: IconUsers },
+  { id: "safe", label: "自动化", icon: IconBolt },
+  { id: "drafts", label: "AI 草稿", icon: IconSparkles },
 ];
 
-const QUEUE_STORAGE_KEY = "xhs-collector-task-queues-v1";
-const WORKSPACES_STORAGE_KEY = "xhs-collector-workspaces-v2";
+function StudioMark() {
+  return <svg aria-hidden="true" className="brand-mark" viewBox="0 0 40 40" fill="none">
+    <defs><linearGradient id="mark-light" x1="4" y1="3" x2="36" y2="37" gradientUnits="userSpaceOnUse"><stop stopColor="#ff8367"/><stop offset=".58" stopColor="#ff3b62"/><stop offset="1" stopColor="#d62658"/></linearGradient></defs>
+    <rect width="40" height="40" rx="12" fill="url(#mark-light)"/>
+    <path d="M10 20.5 20 26l10-5.5M10 26l10 5.5L30 26" stroke="white" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"/>
+    <path d="m9 15 11-6 11 6-11 6z" fill="white"/>
+  </svg>;
+}
+
 const ACCOUNT_CACHE_STORAGE_KEY = "xhs-collector-account-cache-v2";
 const FALLBACK_ACCOUNT_ID = "current-browser";
-const HOME_URL = "https://www.xiaohongshu.com/";
-const PROFILE_URL = "https://www.xiaohongshu.com/user/profile/";
-const EXPLORE_URL = "https://www.xiaohongshu.com/explore/";
-const sleep = (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
-
-function callDesktop(method, accountId, ...args) {
-  const desktop = globalThis.collectorDesktop;
-  if (typeof desktop?.[method] !== "function") throw new Error(`桌面端暂不支持 ${method}`);
-  // The multi-account preload exposes `accounts`; keep the legacy signature usable
-  // for older desktop shells and local visual checks.
-  return desktop.accounts ? desktop[method](accountId, ...args) : desktop[method](...args);
-}
-
-function resolveEventAccountId(payload, fallbackId, accountCount) {
-  const explicit = payload?.accountId || payload?.account?.id;
-  if (explicit) return explicit;
-  return accountCount <= 1 ? fallbackId : "";
-}
 
 function loginPhaseOf(raw = {}) {
   if (raw.loggedIn === true || raw.authenticated === true) return "logged-in";
@@ -146,12 +114,6 @@ function fallbackAccount(extensionMode) {
 
 function finiteNumber(value, fallback) {
   return Number.isFinite(value) ? value : fallback;
-}
-
-function optionalNumber(value) {
-  if (value == null || (typeof value === "string" && !value.trim())) return null;
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : null;
 }
 
 function normalizeRect(rect = {}) {
@@ -301,445 +263,8 @@ function dashboardSummary(rows = []) {
   };
 }
 
-function dashboardUpdatedAt(value, now = Date.now()) {
-  const timestamp = Number(value);
-  if (!Number.isFinite(timestamp) || timestamp <= 0) return "暂无采集结果";
-  const seconds = Math.max(0, Math.floor((now - timestamp) / 1000));
-  if (seconds < 10) return "刚刚更新";
-  if (seconds < 60) return `${seconds} 秒前更新`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} 分钟前更新`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours} 小时前更新` : `${Math.floor(hours / 24)} 天前更新`;
-}
-
-function noteIdFromUrl(rawUrl) {
-  try {
-    const match = new URL(rawUrl).pathname.match(/\/(?:explore|discovery\/item)\/([a-f\d]{24})/i);
-    return match?.[1] || "";
-  } catch {
-    return "";
-  }
-}
-
-function asQueueTask(note) {
-  return {
-    id: note.id || noteIdFromUrl(note.link),
-    title: note.title || "未命名笔记",
-    author: note.author || "",
-    link: note.link,
-    platform: platformOf(note),
-    selected: true,
-    status: "待执行",
-    likeStatus: "待执行",
-    commentStatus: "待执行",
-    collectStatus: "待执行",
-    sentComment: "",
-    elapsedSeconds: 0,
-  };
-}
-
-function mergeQueue(previous, notes) {
-  const incoming = notes.filter((note) => note?.link).map(asQueueTask);
-  const merged = new Map(previous.map((task) => [task.id || task.link, task]));
-  for (const task of incoming) {
-    const key = task.id || task.link;
-    const existing = merged.get(key);
-    merged.set(key, existing ? { ...existing, title: task.title, author: task.author, link: task.link, selected: true } : task);
-  }
-  return Array.from(merged.values());
-}
-
-function commentIdentity(comment) {
-  if (comment?.platform === "douyin" && comment.id) return ["douyin", comment.noteId, comment.id].join("\u0000");
-  return [comment?.noteId, comment?.authorId || comment?.nickname, comment?.content]
-    .map((value) => String(value || "").trim())
-    .join("\u0000");
-}
-
-function mergeComments(previous, incoming, max = 10000) {
-  const merged = new Map();
-  for (const comment of [...(previous ?? []), ...(incoming ?? [])]) {
-    const key = commentIdentity(comment);
-    const existing = merged.get(key);
-    if (!existing) {
-      merged.set(key, comment);
-      continue;
-    }
-    const incomingHasSyntheticId = String(comment.id || "").startsWith("dom-comment-");
-    const existingHasRealId = existing.id && !String(existing.id).startsWith("dom-comment-");
-    merged.set(key, {
-      ...existing,
-      ...comment,
-      id: incomingHasSyntheticId && existingHasRealId ? existing.id : (comment.id || existing.id),
-      time: comment.time || existing.time,
-      region: comment.region || existing.region,
-      authorId: comment.authorId || existing.authorId,
-      likes: comment.likes ?? existing.likes ?? null,
-      replyCount: comment.replyCount ?? existing.replyCount ?? null,
-    });
-  }
-  return Array.from(merged.values()).slice(-max);
-}
-
-function mergeNotes(previous, incoming, max = 5000) {
-  const merged = new Map((previous ?? []).map((note) => {
-    const normalized = normalizeNoteTime(note);
-    return [normalized.id, normalized];
-  }));
-  for (const rawNote of incoming ?? []) {
-    const note = normalizeNoteTime(rawNote);
-    const existing = merged.get(note.id);
-    merged.set(note.id, existing ? { ...existing, ...note, time: note.time || existing.time || "" } : note);
-  }
-  return Array.from(merged.values()).slice(-max);
-}
-
-function dedupeComments(rows) {
-  return mergeComments([], rows, Number.MAX_SAFE_INTEGER);
-}
-
-function restoreOperationTask(task) {
-  const normalizeActionStatus = (action, status) => {
-    if (!status || status === "—" || status === "执行中") return "待执行";
-    if (["已完成", "原本已完成"].includes(status)) {
-      return { like: "已完成点赞", comment: "已完成评论", collect: "已完成收藏" }[action];
-    }
-    if (action === "comment" && status === "需页面确认" && task.sentComment) return "已完成评论";
-    return status;
-  };
-  return {
-    ...task,
-    status: /^(正在执行|进行中)/.test(task.status || "") ? "待执行" : (task.status || "待执行"),
-    likeStatus: normalizeActionStatus("like", task.likeStatus),
-    commentStatus: normalizeActionStatus("comment", task.commentStatus),
-    collectStatus: normalizeActionStatus("collect", task.collectStatus),
-    elapsedSeconds: Math.max(0, Number(task.elapsedSeconds) || 0),
-  };
-}
-
-const csvEscape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
-
-function downloadCsv(name, rows, columns) {
-  const body = [columns.map((column) => csvEscape(column.label)).join(",")]
-    .concat(rows.map((row) => columns.map((column) => csvEscape(row[column.key])).join(",")))
-    .join("\n");
-  const url = URL.createObjectURL(new Blob(["\ufeff", body], { type: "text/csv;charset=utf-8" }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
-
-function parseCsv(text) {
-  const lines = text.replace(/^\ufeff/, "").split(/\r?\n/).filter(Boolean);
-  if (lines.length < 2) return [];
-  const parseLine = (line) => {
-    const cells = [];
-    let value = "";
-    let quoted = false;
-    for (let index = 0; index < line.length; index += 1) {
-      const char = line[index];
-      if (char === '"' && quoted && line[index + 1] === '"') { value += '"'; index += 1; }
-      else if (char === '"') quoted = !quoted;
-      else if (char === "," && !quoted) { cells.push(value); value = ""; }
-      else value += char;
-    }
-    cells.push(value);
-    return cells;
-  };
-  const headers = parseLine(lines[0]);
-  return lines.slice(1).map((line) => Object.fromEntries(headers.map((header, index) => [header, parseLine(line)[index] ?? ""])));
-}
-
-function createDefaultWorkspace(realMode, platform = "xhs") {
-  const empty = realMode || platform === "douyin";
-  return {
-    platform,
-    notes: empty ? [] : demoNotes,
-    drafts: [],
-    comments: empty ? [] : demoComments,
-    stats: { captures: 0, lastUrl: realMode ? "等待真实页面响应" : "演示数据", updatedAt: Date.now() },
-    ui: { activeTab: platform === "douyin" ? "comments" : "search", keyword: platform === "douyin" ? "" : "创业", currentUrl: platformHome(platform), live: false, muted: true },
-    search: { limit: 100, minLikes: 0, type: "全部", timeRange: "all", selectedIds: realMode ? [] : [demoNotes[3].id] },
-    author: { url: PROFILE_URL, tasks: [], selectedIds: [], intervalSeconds: 3 },
-    commentsPanel: { url: platform === "douyin" ? "" : EXPLORE_URL, region: "", contains: "", timeRange: "all", unique: true },
-    operation: {
-      url: EXPLORE_URL,
-      commentText: "支持支持",
-      likeEnabled: true,
-      collectEnabled: true,
-      commentEnabled: false,
-      intervalSeconds: DEFAULT_OPERATION_INTERVAL_SECONDS,
-      intervalStatus: "",
-      running: false,
-    },
-    commentTasks: [],
-    operationTasks: [],
-    directMessages: { ...DEFAULT_DM_CONFIG, messages: [""] },
-    creators: normalizeCreatorState(DEFAULT_CREATOR_STATE),
-  };
-}
-
-function normalizeWorkspace(value, realMode) {
-  const base = createDefaultWorkspace(realMode, platformOf(value));
-  const workspace = value && typeof value === "object" ? value : {};
-  const operation = { ...workspace.operation };
-  delete operation.intervalMinutes;
-  return {
-    ...base,
-    ...workspace,
-    notes: (Array.isArray(workspace.notes) ? workspace.notes : base.notes).map((note) => normalizeNoteTime(note)),
-    drafts: restoreDrafts(workspace.drafts),
-    comments: dedupeComments(Array.isArray(workspace.comments) ? workspace.comments : base.comments),
-    stats: { ...base.stats, ...(workspace.stats ?? {}) },
-    ui: { ...base.ui, ...(workspace.ui ?? {}), live: false },
-    search: { ...base.search, ...(workspace.search ?? {}), selectedIds: Array.isArray(workspace.search?.selectedIds) ? workspace.search.selectedIds : base.search.selectedIds },
-    author: { ...base.author, ...(workspace.author ?? {}), tasks: Array.isArray(workspace.author?.tasks) ? workspace.author.tasks : [], selectedIds: Array.isArray(workspace.author?.selectedIds) ? workspace.author.selectedIds : [] },
-    commentsPanel: { ...base.commentsPanel, ...(workspace.commentsPanel ?? {}) },
-    operation: { ...base.operation, ...operation, intervalSeconds: normalizeOperationIntervalSeconds(operation.intervalSeconds), intervalStatus: "", running: false },
-    commentTasks: (Array.isArray(workspace.commentTasks) ? workspace.commentTasks : []).map((task) => ({
-      ...task,
-      status: ["正在打开", "采集中", "监听中"].includes(task.status) ? "已停止" : task.status,
-      runId: "",
-    })),
-    operationTasks: (Array.isArray(workspace.operationTasks) ? workspace.operationTasks : []).map(restoreOperationTask),
-    directMessages: normalizeDmConfig(workspace.directMessages),
-    creators: restoreCreatorState(workspace.creators),
-  };
-}
-
-function readStoredWorkspaces(realMode) {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(WORKSPACES_STORAGE_KEY) || "{}");
-    return Object.fromEntries(Object.entries(parsed).map(([accountId, workspace]) => [accountId, normalizeWorkspace(workspace, realMode)]));
-  } catch {
-    return {};
-  }
-}
-
-function readLegacyWorkspace(realMode, desktopMode) {
-  const base = createDefaultWorkspace(realMode);
-  try {
-    const dataKey = desktopMode ? "xhs-collector-desktop-v1" : "xhs-collector-demo";
-    const parsed = JSON.parse(localStorage.getItem(dataKey) || "{}");
-    const queues = JSON.parse(localStorage.getItem(QUEUE_STORAGE_KEY) || "{}");
-    if (!parsed.notes && !parsed.comments && !queues.commentTasks && !queues.operationTasks) return null;
-    return normalizeWorkspace({
-      ...base,
-      notes: parsed.notes ?? base.notes,
-      comments: parsed.comments ?? base.comments,
-      stats: parsed.stats ?? base.stats,
-      commentTasks: queues.commentTasks ?? [],
-      operationTasks: queues.operationTasks ?? [],
-    }, realMode);
-  } catch {
-    return null;
-  }
-}
-
-function useCollectorWorkspaces({ desktopMode, extensionMode, accounts, activeAccountId }) {
-  const realMode = desktopMode || extensionMode;
-  const [workspaces, setWorkspaces] = useState(() => readStoredWorkspaces(realMode));
-  const [storageFailed, setStorageFailed] = useState(false);
-  const activeAccountRef = useRef(activeAccountId);
-  const accountsRef = useRef(accounts);
-  const migrationAttemptedRef = useRef(false);
-
-  useEffect(() => { activeAccountRef.current = activeAccountId; }, [activeAccountId]);
-  useEffect(() => { accountsRef.current = accounts; }, [accounts]);
-
-  const updateWorkspace = useCallback((accountId, updater) => {
-    if (!accountId) return;
-    setWorkspaces((previous) => {
-      const current = previous[accountId] ?? createDefaultWorkspace(realMode, platformOf(accountsRef.current.find((account) => account.id === accountId)));
-      const nextWorkspace = typeof updater === "function" ? updater(current) : { ...current, ...updater };
-      if (nextWorkspace === current) return previous;
-      return { ...previous, [accountId]: nextWorkspace };
-    });
-  }, [realMode]);
-
-  useEffect(() => {
-    const accountIds = accounts.map((account) => account.id).filter(Boolean);
-    if (activeAccountId && !accountIds.includes(activeAccountId)) accountIds.unshift(activeAccountId);
-    if (!accountIds.length) return;
-    setWorkspaces((previous) => {
-      let changed = false;
-      const next = { ...previous };
-      for (const [index, accountId] of accountIds.entries()) {
-        if (next[accountId]) continue;
-        const platform = platformOf(accounts.find((account) => account.id === accountId));
-        const legacy = platform === "xhs" && !migrationAttemptedRef.current && index === 0 && !Object.keys(previous).length
-          ? readLegacyWorkspace(realMode, desktopMode)
-          : null;
-        next[accountId] = legacy ?? createDefaultWorkspace(realMode, platform);
-        changed = true;
-      }
-      migrationAttemptedRef.current = true;
-      return changed ? next : previous;
-    });
-  }, [accounts, activeAccountId, desktopMode, realMode]);
-
-  useEffect(() => {
-    const persist = () => {
-      try { localStorage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(workspaces)); setStorageFailed(false); }
-      catch { setStorageFailed(true); }
-    };
-    const timer = window.setTimeout(persist, 180);
-    window.addEventListener("pagehide", persist);
-    return () => { window.clearTimeout(timer); window.removeEventListener("pagehide", persist); };
-  }, [workspaces]);
-
-  useEffect(() => {
-    if (!desktopMode || typeof globalThis.collectorDesktop?.onCapture !== "function") return undefined;
-    return globalThis.collectorDesktop.onCapture((payload = {}) => {
-      const accountId = resolveEventAccountId(payload, activeAccountRef.current, accountsRef.current.length);
-      // Multi-account events without an owner are discarded instead of contaminating
-      // whichever account happens to be visible when the event arrives.
-      if (!accountId || !String(payload.runId || "").trim() || payload.kind === "passive") return;
-      const account = accountsRef.current.find((item) => item.id === accountId);
-      if (!account || payload.platform && payload.platform !== platformOf(account)) return;
-      updateWorkspace(accountId, (workspace) => {
-        const notes = mergeNotes(workspace.notes, payload.notes, 5000);
-        const comments = mergeComments(workspace.comments, payload.comments, 10000);
-        return {
-          ...workspace,
-          notes,
-          comments,
-          stats: {
-            ...workspace.stats,
-            captures: Number(workspace.stats?.captures || 0) + 1,
-            lastUrl: payload.url || workspace.stats?.lastUrl,
-            updatedAt: payload.capturedAt || Date.now(),
-            lastNotesAdded: payload.notes?.length ?? 0,
-            lastCommentsAdded: payload.comments?.length ?? 0,
-          },
-        };
-      });
-    });
-  }, [desktopMode, updateWorkspace]);
-
-  useEffect(() => {
-    if (!extensionMode || !activeAccountId) return undefined;
-    const hydrate = (result) => updateWorkspace(activeAccountId, (workspace) => ({
-      ...workspace,
-      notes: (result.collectorNotes ?? []).map((note) => normalizeNoteTime(note)),
-      comments: dedupeComments(result.collectorComments ?? []),
-      stats: result.captureStats ?? { captures: 0 },
-    }));
-    chrome.storage.local.get(["collectorNotes", "collectorComments", "captureStats"], hydrate);
-    const listener = (changes, area) => {
-      if (area !== "local") return;
-      updateWorkspace(activeAccountId, (workspace) => ({
-        ...workspace,
-        notes: changes.collectorNotes ? (changes.collectorNotes.newValue ?? []).map((note) => normalizeNoteTime(note)) : workspace.notes,
-        comments: changes.collectorComments ? dedupeComments(changes.collectorComments.newValue ?? []) : workspace.comments,
-        stats: changes.captureStats ? (changes.captureStats.newValue ?? {}) : workspace.stats,
-      }));
-    };
-    chrome.storage.onChanged.addListener(listener);
-    return () => chrome.storage.onChanged.removeListener(listener);
-  }, [activeAccountId, extensionMode, updateWorkspace]);
-
-  const platform = platformOf(accounts.find((account) => account.id === activeAccountId));
-  const workspace = workspaces[activeAccountId] ?? createDefaultWorkspace(realMode, platform);
-  const setNotes = useCallback((value) => updateWorkspace(activeAccountId, (current) => ({
-    ...current,
-    notes: typeof value === "function" ? value(current.notes) : value,
-  })), [activeAccountId, updateWorkspace]);
-  const setComments = useCallback((value) => updateWorkspace(activeAccountId, (current) => ({
-    ...current,
-    comments: typeof value === "function" ? value(current.comments) : value,
-  })), [activeAccountId, updateWorkspace]);
-  const save = useCallback(async (nextNotes = workspace.notes, nextComments = workspace.comments) => {
-    updateWorkspace(activeAccountId, (current) => ({ ...current, notes: nextNotes, comments: nextComments }));
-    if (extensionMode) await chrome.storage.local.set({ collectorNotes: nextNotes, collectorComments: nextComments });
-  }, [activeAccountId, extensionMode, updateWorkspace, workspace.comments, workspace.notes]);
-  const clearNotes = useCallback(async () => {
-    updateWorkspace(activeAccountId, (current) => ({ ...current, notes: [] }));
-    if (extensionMode) await chrome.storage.local.set({ collectorNotes: [] });
-  }, [activeAccountId, extensionMode, updateWorkspace]);
-  const clearComments = useCallback(async () => {
-    updateWorkspace(activeAccountId, (current) => ({ ...current, comments: [] }));
-    if (extensionMode) await chrome.storage.local.set({ collectorComments: [] });
-  }, [activeAccountId, extensionMode, updateWorkspace]);
-  const removeWorkspace = useCallback((accountId) => {
-    setWorkspaces((previous) => {
-      if (!previous[accountId]) return previous;
-      const next = { ...previous };
-      delete next[accountId];
-      return next;
-    });
-  }, []);
-
-  const deleteCommentCard = useCallback(async (noteId = null) => {
-    if (extensionMode) {
-      const stored = await chrome.storage.local.get(["collectorComments"]);
-      const next = removeCommentCards({ comments: stored.collectorComments ?? [] }, noteId);
-      await chrome.storage.local.set({ collectorComments: next.comments });
-    }
-    updateWorkspace(activeAccountId, (current) => removeCommentCards(current, noteId));
-  }, [activeAccountId, extensionMode, updateWorkspace]);
-
-  return {
-    workspaces,
-    storageFailed,
-    workspace,
-    updateWorkspace,
-    removeWorkspace,
-    data: {
-      desktopMode,
-      extensionMode,
-      realMode,
-      platform,
-      notes: workspace.notes,
-      comments: workspace.comments,
-      stats: workspace.stats,
-      setNotes,
-      setComments,
-      save,
-      clearNotes,
-      clearComments,
-      deleteCommentCard,
-    },
-  };
-}
-
 function StatusDot({ active, phase = "unknown" }) {
   return <span className={`status-dot ${active ? "active" : ""} phase-${phase}`} aria-hidden="true" />;
-}
-
-function ActionMenu({ children }) {
-  const ref = useRef(null);
-  useEffect(() => {
-    const closeOutside = (event) => {
-      if (!ref.current?.contains(event.target)) ref.current?.removeAttribute("open");
-    };
-    const closeOnEscape = (event) => {
-      if (event.key !== "Escape" || !ref.current?.open) return;
-      ref.current.removeAttribute("open");
-      ref.current.querySelector("summary")?.focus();
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, []);
-  return (
-    <details className="action-menu" ref={ref}>
-      <summary className="button" title="更多操作"><IconDots size={16} aria-hidden="true" /><span>更多</span><IconChevronDown size={12} aria-hidden="true" /></summary>
-      <div className="action-menu-items" onClick={(event) => {
-        const button = event.target.closest("button");
-        if (button && !button.disabled) {
-          ref.current.removeAttribute("open");
-          ref.current.querySelector("summary")?.focus();
-        }
-      }}>{children}</div>
-    </details>
-  );
 }
 
 function AccountBar({ accounts, activeAccountId, desktopMode, dashboardOpen, onDashboardToggle, onSwitch, onAdd, onRename, onRemove, onRefresh, onSettings }) {
@@ -762,7 +287,6 @@ function AccountBar({ accounts, activeAccountId, desktopMode, dashboardOpen, onD
 
   return (
     <div className="account-bar" aria-label="小红书账号">
-      <span className="account-bar-label">账号</span>
       <div className="account-scroll" role="tablist" aria-label="已创建账号">
         {accounts.map((account) => {
           const active = account.id === activeAccountId;
@@ -795,12 +319,13 @@ function AccountBar({ accounts, activeAccountId, desktopMode, dashboardOpen, onD
         aria-pressed={dashboardOpen}
         aria-current={dashboardOpen ? "page" : undefined}
         aria-controls="data-dashboard"
+        aria-label="数据看板"
         onClick={onDashboardToggle}
         title={dashboardOpen ? "隐藏数据看板" : "显示数据看板"}
       >
         <IconChartBar size={17} stroke={1.9} /> <span>数据看板</span>
       </button>
-      <button className="account-add" type="button" disabled={!desktopMode} onClick={onAdd} title={desktopMode ? "创建独立登录账号" : "多账号登录仅在桌面版可用"}>
+      <button className="account-add" aria-label="添加账号" type="button" disabled={!desktopMode} onClick={onAdd} title={desktopMode ? "创建独立登录账号" : "多账号登录仅在桌面版可用"}>
         <IconPlus size={17} stroke={2} /> <span>添加账号</span>
       </button>
       <div className="account-menu-wrap" onPointerDown={(event) => event.stopPropagation()}>
@@ -822,122 +347,6 @@ function AccountBar({ accounts, activeAccountId, desktopMode, dashboardOpen, onD
         )}
       </div>
     </div>
-  );
-}
-
-function AccountsDashboard({ rows, summary, desktopMode, onOpenAccount, onOpenData, onRefresh, onStopCapture }) {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  return (
-    <section className="accounts-dashboard" id="all-accounts-dashboard" aria-labelledby="accounts-dashboard-title">
-      <header className="dashboard-heading">
-        <div>
-          <span className="dashboard-eyebrow">实时总览</span>
-          <h2 id="accounts-dashboard-title">全部账号采集进度</h2>
-          <p>切换查看不会中断其他账号正在运行的任务。</p>
-        </div>
-        <div
-          className="dashboard-summary"
-          aria-live="polite"
-          aria-label={`共 ${summary.total} 个账号，${summary.loggedIn} 个已登录，${summary.collecting} 个采集中，${summary.queueRunning} 个自动化队列运行中，${summary.errors} 个异常`}
-        >
-          <span><strong>{summary.total}</strong><small>全部账号</small></span>
-          <span><strong>{summary.loggedIn}</strong><small>已登录</small></span>
-          <span className="collecting"><strong>{summary.collecting}</strong><small>采集中</small></span>
-          <span className="operating"><strong>{summary.queueRunning}</strong><small>自动化中</small></span>
-          <span className={summary.errors ? "error" : ""}><strong>{summary.errors}</strong><small>异常</small></span>
-        </div>
-      </header>
-
-      <div className="dashboard-card-grid">
-        {rows.map((row) => {
-          const phaseLabel = loginPhaseLabel({ loginPhase: row.loginPhase }, desktopMode);
-          const running = row.captureActive || row.queueRunning || row.operationActive;
-          return (
-            <article
-              className={`dashboard-account-card state-${row.state} ${row.active ? "current" : ""}`}
-              aria-label={`${row.name}，${phaseLabel}，${row.stateLabel}`}
-              key={row.id}
-            >
-              <div className="dashboard-card-head">
-                <span className="dashboard-avatar">
-                  {row.avatarUrl ? <img src={row.avatarUrl} alt="" /> : <IconUserCircle size={25} stroke={1.5} />}
-                </span>
-                <span className="dashboard-account-name">
-                  <span className="dashboard-account-title-row">
-                    <strong title={row.name}>{row.name}</strong>
-                    <button
-                      className="dashboard-login-check"
-                      type="button"
-                      disabled={!desktopMode}
-                      onClick={() => onRefresh(row.id)}
-                      title="检查登录"
-                      aria-label={`检查 ${row.name} 的登录状态`}
-                    >
-                      <IconLogin2 size={14} stroke={1.8} />
-                    </button>
-                  </span>
-                  <small>{row.nickname && row.nickname !== row.name ? row.nickname : phaseLabel}</small>
-                </span>
-                {row.active && <span className="current-account-pill">当前</span>}
-                <span className={`dashboard-state state-${row.state}`}>
-                  <StatusDot active={running} phase={row.state === "error" ? "error" : running ? "running" : row.loginPhase} />
-                  {row.stateLabel}
-                </span>
-              </div>
-
-              <div className="dashboard-progress-block">
-                <div className="dashboard-progress-copy">
-                  <strong>{row.captureActive || row.queueRunning ? row.stateLabel : "当前无采集任务"}</strong>
-                  <span>{row.captureActive ? `${row.capture.collected} / ${row.capture.target}` : row.queueRunning ? `${row.operationCompletedCount} / ${row.operationQueueCount} 条操作` : "—"}</span>
-                </div>
-                <div
-                  className="dashboard-progress-track"
-                  role="progressbar"
-                  aria-label={`${row.name}采集进度`}
-                  aria-valuemin="0"
-                  aria-valuemax="100"
-                  aria-valuenow={row.captureActive ? row.capture.percent : 0}
-                >
-                  <span style={{ width: `${row.captureActive ? row.capture.percent : 0}%` }} />
-                </div>
-                {row.runtimeMessage && <p className="dashboard-runtime-message" title={row.runtimeMessage}>{row.runtimeMessage}</p>}
-              </div>
-
-              <dl className="dashboard-metrics">
-                <div><dt>笔记结果</dt><dd>{row.notesCount}</dd></div>
-                <div><dt>评论结果</dt><dd>{row.commentsCount}</dd></div>
-                <div><dt>评论队列</dt><dd>{row.commentQueueCount}</dd></div>
-                <div><dt>操作队列</dt><dd>{row.operationCompletedCount}/{row.operationQueueCount}</dd></div>
-              </dl>
-
-              <div className="dashboard-page-row">
-                <span title={row.pageLabel}>{row.pageLabel}</span>
-                <small>{dashboardUpdatedAt(row.updatedAt, now)}</small>
-              </div>
-
-              <div className="dashboard-card-actions">
-                <button className="button primary" type="button" onClick={() => onOpenAccount(row.id, row.targetTab)}>打开账号</button>
-                {row.canStopCapture && <button className="button" type="button" onClick={() => onStopCapture(row.id)}>停止采集</button>}
-                <button className="button" type="button" onClick={() => onOpenData(row.id)}>查看数据</button>
-              </div>
-            </article>
-          );
-        })}
-        {!rows.length && (
-          <div className="dashboard-empty">
-            <IconUserCircle size={34} stroke={1.4} />
-            <strong>还没有账号</strong>
-            <span>添加账号后，这里会显示每个账号的实时采集进度。</span>
-          </div>
-        )}
-      </div>
-    </section>
   );
 }
 
@@ -982,6 +391,7 @@ function AccountDialog({ dialog, busy, onCancel, onSubmit }) {
 
 function BrowserPane({ account, keyword, currentUrl, live, muted, extensionMode, desktopMode, navigationBusy = false, onHome, onReload, onMuted, onReturnToCards }) {
   const site = platformLabel(account);
+  const address = String(currentUrl || '').split(/[?#]/)[0];
   const browserMode = desktopMode ? "桌面浏览器" : extensionMode ? "当前浏览器" : "不可采集";
   const accountLabel = account?.name || (extensionMode ? "当前浏览器" : "预览账号");
   return (
@@ -991,13 +401,13 @@ function BrowserPane({ account, keyword, currentUrl, live, muted, extensionMode,
         <span className="browser-label" title={`${accountLabel} · ${browserMode}`}><StatusDot active={live || account?.loginPhase === "logged-in"} phase={live ? "running" : account?.loginPhase} /><span>{desktopMode ? site : "网页预览"}</span><em>{!desktopMode && !extensionMode ? "演示" : ""}</em></span>
         <div className="browser-actions">
           <button type="button" className="icon-button" onClick={onHome} disabled={navigationBusy} title={`返回${site}首页`} aria-label={`返回${site}首页`}><IconHome size={16} stroke={1.8} /></button>
-          <label className="mute-check"><input type="checkbox" checked={muted} onChange={(event) => onMuted(event.target.checked)} /><IconVolume size={15} stroke={1.8} /> 静音</label>
-          <div className="address-field" title={currentUrl}>{currentUrl}</div>
+          <div className="address-field" title={dashboardPageLabel(currentUrl)}><IconLock size={13} stroke={1.8} aria-hidden="true"/><span>{address.replace(/^https?:\/\/(www\.)?/, '')}</span></div>
+          <label className="mute-check" title={muted ? '取消静音' : '静音'}><input className="visually-hidden" type="checkbox" aria-label="静音" checked={muted} onChange={(event) => onMuted(event.target.checked)} />{muted ? <IconVolumeOff size={17} /> : <IconVolume size={17} />}</label>
           <button type="button" className="icon-button" onClick={onReload} disabled={navigationBusy} title="刷新嵌入页面" aria-label="刷新嵌入页面"><IconRefresh size={16} stroke={1.8} /></button>
         </div>
       </div>
       <div className={`browser-preview ${desktopMode ? "desktop-live" : ""}`}>
-        {account?.platform !== "douyin" && <img src={`${import.meta.env.BASE_URL}assets/xhs-preview-apricot.png`} alt="杏桃柔和分区设计中的小红书内容预览" />}
+        {!desktopMode && account?.platform !== "douyin" && <img src={`${import.meta.env.BASE_URL}assets/xhs-preview-apricot.png`} alt="小红书内容预览" />}
         <div className="preview-caption">
           <strong>{account?.platform === "douyin" ? "抖音" : keyword || "创业"}</strong>
           <span>{desktopMode ? `真实${site}页面正在载入` : extensionMode ? "真实页面在当前 Chrome 标签中打开" : "网页预览不具备采集权限，请运行桌面版"}</span>
@@ -1008,409 +418,6 @@ function BrowserPane({ account, keyword, currentUrl, live, muted, extensionMode,
         <span>{desktopMode ? "实时响应监听已启用" : "不会从演示页伪造数据"}</span>
       </div>
     </section>
-  );
-}
-
-function NoteContextMenu({ menu, rows, selected, onClose, onSelectAll, onClearSelection, onQueueComments, onQueueOperations }) {
-  useEffect(() => {
-    if (!menu) return undefined;
-    const close = () => onClose();
-    const onKeyDown = (event) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("blur", close);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("resize", close);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("blur", close);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("resize", close);
-    };
-  }, [menu, onClose]);
-
-  if (!menu) return null;
-  const checked = rows.filter((row) => selected.has(row.id));
-  const run = (callback) => (event) => {
-    event.stopPropagation();
-    callback();
-    onClose();
-  };
-  const width = 224;
-  const height = 208;
-  const left = Math.min(menu.x, window.innerWidth - width - 8);
-  const top = Math.min(menu.y, window.innerHeight - height - 8);
-  return (
-    <div className="context-menu" role="menu" style={{ left, top }} onPointerDown={(event) => event.stopPropagation()}>
-      <button role="menuitem" type="button" onClick={run(onSelectAll)}>全选</button>
-      <button role="menuitem" type="button" onClick={run(onClearSelection)}>取消选择</button>
-      <span className="context-separator" />
-      <button role="menuitem" type="button" onClick={run(() => onQueueComments?.([menu.row]))}>添加此条到笔记评论</button>
-      <button role="menuitem" type="button" disabled={!checked.length} onClick={run(() => onQueueComments?.(checked))}>添加勾选到笔记评论</button>
-      <span className="context-separator" />
-      <button role="menuitem" type="button" onClick={run(() => onQueueOperations?.([menu.row]))}>添加此条到自动化</button>
-      <button role="menuitem" type="button" disabled={!checked.length} onClick={run(() => onQueueOperations?.(checked))}>添加勾选到自动化</button>
-    </div>
-  );
-}
-
-function NoteResults({ rows, selected, setSelected, onQueueComments, onQueueOperations, ...cardActions }) {
-  const [menu, setMenu] = useState(null);
-  const toggleAll = (checked) => setSelected(checked ? new Set(rows.map((row) => row.id)) : new Set());
-  return (
-    <>
-      <NotePreviewGallery rows={rows} selected={selected} setSelected={setSelected} {...cardActions} onContext={(event, row) => {
-        event.preventDefault();
-        setMenu({ row, x: event.clientX, y: event.clientY });
-      }} />
-      <NoteContextMenu
-        menu={menu}
-        rows={rows}
-        selected={selected}
-        onClose={() => setMenu(null)}
-        onSelectAll={() => toggleAll(true)}
-        onClearSelection={() => toggleAll(false)}
-        onQueueComments={onQueueComments}
-        onQueueOperations={onQueueOperations}
-      />
-    </>
-  );
-}
-
-function SearchPanel({ accountId, accountName, capture, data, state, setState, keyword, setKeyword, setCurrentUrl, live, setLive, notify, openNote, onQueueComments, onQueueOperations, onCollectComments, commentStarting, activeCommentNoteId, commentCollectionIndex, onViewComments, onClone }) {
-  const { limit = 100, minLikes = 0, type = "全部", timeRange = "all" } = state;
-  const searchCapture = capture?.kind === "notes" ? capture : null;
-  const collectionActive = data.desktopMode ? Boolean(searchCapture?.active) : live;
-  const capturedThisRun = Math.max(0, Math.floor(Number(searchCapture?.collected) || 0));
-  const captureTarget = Math.max(1, Math.floor(Number(searchCapture?.target) || Number(limit) || 100));
-  const progressLabel = searchCapture ? `本轮 ${capturedThisRun} / ${captureTarget}` : "本轮尚未开始";
-  const selected = useMemo(() => new Set(state.selectedIds ?? []), [state.selectedIds]);
-  const setSelected = (value) => setState((current) => {
-    const previous = new Set(current.selectedIds ?? []);
-    const next = typeof value === "function" ? value(previous) : value;
-    return { ...current, selectedIds: Array.from(next) };
-  });
-  const fileRef = useRef(null);
-  const filtered = useMemo(() => data.notes.filter((note) => Number(note.likes) >= Number(minLikes)
-    && (type === "全部" || note.type === type)
-    && noteMatchesTimeRange(note, timeRange)).slice(0, limit), [data.notes, limit, minLikes, timeRange, type]);
-
-  const openSearch = async () => {
-    const target = Math.min(1000, Math.max(1, Math.floor(Number(limit) || 100)));
-    const url = `https://www.xiaohongshu.com/search_result/?keyword=${encodeURIComponent(keyword.trim() || "创业")}`;
-    if (target !== limit) setState({ limit: target });
-    setCurrentUrl(url);
-    try {
-      if (data.desktopMode) {
-        const result = await callDesktop("startTask", accountId, { kind: "notes", url, target });
-        setLive(result?.active !== false);
-        notify(result?.active === false ? "本轮采集已结束。" : "真实搜索页已打开，正在监听响应并自动滚动。", "success");
-      } else if (data.extensionMode) {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tab?.id) await chrome.tabs.update(tab.id, { url });
-        setLive(true);
-        notify("已打开搜索页；浏览和滚动时会记录已返回的笔记。", "success");
-      } else notify("当前是网页演示，无法采集；请运行 npm run desktop。", "error");
-    } catch (error) {
-      setLive(false);
-      notify(`启动失败：${error.message}`, "error");
-    }
-  };
-
-  const stopSearch = async () => {
-    try {
-      if (data.desktopMode) await callDesktop("stopTask", accountId);
-      setLive(false);
-      notify("采集已停止。", "info");
-    } catch (error) {
-      notify(`停止失败：${error.message}`, "error");
-    }
-  };
-
-  const removeSelected = async () => {
-    const next = data.notes.filter((note) => !selected.has(note.id));
-    data.setNotes(next); await data.save(next, data.comments); setSelected(new Set()); notify(`已删除 ${data.notes.length - next.length} 条。`);
-  };
-
-  const importRows = async (file) => {
-    if (!file) return;
-    const parsed = parseCsv(await file.text()).map((row, index) => ({
-      id: row.ID || row.id || `import-${Date.now()}-${index}`, author: row.作者 || row.author || "未知作者", title: row.标题 || row.title || "",
-      link: row.笔记链接 || row.link || "", likes: optionalNumber(row.点赞数 ?? row.likes), type: row.类型 || row.type || "笔记", time: row.发布时间 || row.time || "", source: "导入",
-    }));
-    const merged = Array.from(new Map([...data.notes, ...parsed].map((row) => [row.id || row.link, row])).values());
-    data.setNotes(merged); await data.save(merged, data.comments); notify(`已导入 ${parsed.length} 条笔记。`, "success");
-  };
-
-  return (
-    <div className="panel-body">
-      <div className="control-grid search-controls">
-        <fieldset>
-          <legend>搜索采集</legend>
-          <label>搜索词 <input value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
-          <label>数量 <input className="short" type="number" min="1" max="1000" value={limit} onChange={(event) => setState({ limit: Number(event.target.value) })} /></label>
-          <button className="button primary" type="button" onClick={openSearch}><IconPlayerPlay size={16} aria-hidden="true" />{collectionActive ? "重新采集" : "采集笔记"}</button>
-          {data.desktopMode && <button className="button" type="button" disabled={!collectionActive} onClick={stopSearch}>停止</button>}
-          {searchCapture && <span className="count-hint" role="status">{progressLabel}</span>}
-        </fieldset>
-        <fieldset>
-          <legend><IconFilter size={14} aria-hidden="true" />筛选</legend>
-          <label>点赞 ≥ <input className="short" type="number" min="0" value={minLikes} onChange={(event) => setState({ minLikes: Number(event.target.value) })} /></label>
-          <label>类型 <select value={type} onChange={(event) => setState({ type: event.target.value })}><option>全部</option><option>视频</option><option>笔记</option></select></label>
-          <label>发布时间 <select aria-label="搜索笔记发布时间" value={timeRange} onChange={(event) => setState({ timeRange: event.target.value })}><option value="all">不限</option><option value="day">一天内</option><option value="week">一周内</option><option value="month">一月内</option><option value="half-year">半年内</option></select></label>
-          <button className="icon-button filter-reset" type="button" title="重置筛选" aria-label="重置搜索筛选" onClick={() => setState({ minLikes: 0, type: "全部", timeRange: "all" })}><IconRefresh size={15} aria-hidden="true" /></button>
-        </fieldset>
-      </div>
-      <div className="action-row">
-        <NoteSelectAll rows={filtered} selected={selected} setSelected={setSelected} />
-        <strong className="result-count">{filtered.length} 条笔记<span> / 共 {data.notes.length} 条</span></strong>
-        {selected.size > 0 && <span className="selection-count">已选 {selected.size}</span>}
-        {filtered.some((note) => selected.has(note.id)) && <>
-          <button className="button quiet" type="button" onClick={() => onQueueComments(filtered.filter((note) => selected.has(note.id)))}><IconMessageCircle size={15} aria-hidden="true" />采集评论</button>
-          <button className="button quiet" type="button" onClick={() => onQueueOperations(filtered.filter((note) => selected.has(note.id)))}><IconPlus size={15} aria-hidden="true" />加入自动化</button>
-        </>}
-        <span className="spacer" />
-        <button className="button" type="button" onClick={() => downloadCsv(`${accountName}-小红书笔记.csv`, filtered, [{ key: "author", label: "作者" }, { key: "title", label: "标题" }, { key: "link", label: "笔记链接" }, { key: "likes", label: "点赞数" }, { key: "type", label: "类型" }, { key: "time", label: "发布时间" }])}><IconDownload size={16} aria-hidden="true" />导出</button>
-        <ActionMenu>
-          <button type="button" onClick={() => fileRef.current?.click()}><IconUpload size={16} aria-hidden="true" />导入 CSV</button>
-          <button type="button" disabled={!selected.size} onClick={removeSelected}><IconTrash size={16} aria-hidden="true" />删除选中</button>
-          <button type="button" onClick={() => { data.clearNotes(); setSelected(new Set()); notify("笔记列表已清空。") }}><IconTrash size={16} aria-hidden="true" />清空列表</button>
-        </ActionMenu>
-        <input className="visually-hidden" ref={fileRef} type="file" accept=".csv,text/csv" onChange={(event) => importRows(event.target.files?.[0])} />
-      </div>
-      <NoteResults key={accountId} rows={filtered} selected={selected} setSelected={setSelected} onOpenLink={openNote} onQueueComments={onQueueComments} onQueueOperations={onQueueOperations} onCollectComments={onCollectComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={onViewComments} onClone={onClone} />
-    </div>
-  );
-}
-
-function AuthorPanel({ accountId, accountName, data, state, setState, setCurrentUrl, setLive, notify, openNote, onQueueComments, onQueueOperations, onCollectComments, commentStarting, activeCommentNoteId, commentCollectionIndex, onViewComments, onClone }) {
-  const { url = PROFILE_URL, tasks = [], intervalSeconds = 3 } = state;
-  const setTasks = (value) => setState((current) => ({ ...current, tasks: typeof value === "function" ? value(current.tasks ?? []) : value }));
-  const authorNotes = data.notes.filter((note) => note.source === "作者");
-  const selected = useMemo(() => new Set(state.selectedIds ?? []), [state.selectedIds]);
-  const setSelected = (value) => setState((current) => {
-    const previous = new Set(current.selectedIds ?? []);
-    const next = typeof value === "function" ? value(previous) : value;
-    return { ...current, selectedIds: Array.from(next) };
-  });
-
-  const addTask = () => {
-    if (!/^https:\/\/www\.xiaohongshu\.com\/user\/profile\//.test(url)) { notify("请输入小红书作者主页链接。", "error"); return; }
-    setTasks((previous) => previous.some((task) => task.url === url) ? previous : [...previous, { url, status: "待采集" }]);
-    notify("作者链接已加入任务列表。", "success");
-  };
-  const removeTask = (task) => {
-    setTasks((previous) => previous.filter((item) => item.url !== task.url));
-    notify(["监听中", "正在打开"].includes(task.status) ? "作者链接已从列表删除；当前采集不会自动停止。" : "作者链接已从任务列表删除。", "success");
-  };
-  const start = async (task) => {
-    setCurrentUrl(task.url); setLive(true);
-    setTasks((previous) => previous.map((item) => item.url === task.url ? { ...item, status: "监听中" } : item));
-    try {
-      if (data.desktopMode) await callDesktop("startTask", accountId, { kind: "author", url: task.url, target: 500 });
-      else if (data.extensionMode) {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tab?.id) await chrome.tabs.update(tab.id, { url: task.url });
-      } else {
-        setLive(false);
-        notify("当前是网页演示，无法采集；请运行桌面版。", "error");
-        return;
-      }
-      notify("真实作者主页已打开，正在采集已返回的公开笔记。", "success");
-    } catch (error) {
-      setLive(false);
-      notify(`作者采集启动失败：${error.message}`, "error");
-    }
-  };
-  return (
-    <div className="panel-body">
-      <div className="author-layout">
-        <fieldset className="task-box"><legend>作者任务</legend>
-          <div className="inline-form"><input aria-label="作者链接" value={url} onChange={(event) => setState({ url: event.target.value })} /><button className="button primary" onClick={addTask}><IconPlus size={16} aria-hidden="true" />添加作者</button></div>
-          <div className="task-list">{tasks.length ? tasks.map((task, index) => <div className="task-item" key={task.url}><span>{index + 1}</span><code title={task.url}>{task.url}</code><b>{task.status}</b><button className="button compact task-delete-button" type="button" aria-label={`删除作者任务 ${index + 1}`} title="删除作者任务" onClick={() => removeTask(task)}><IconTrash size={14} /></button><button className="button compact primary" type="button" onClick={() => start(task)}>开始</button></div>) : <div className="empty-task">暂无作者任务</div>}</div>
-        </fieldset>
-        <fieldset className="backup-box"><legend>采集设置</legend>
-          <label>翻页间隔 <input className="short" type="number" value={intervalSeconds} min="2" onChange={(event) => setState({ intervalSeconds: Number(event.target.value) })} /> 秒</label>
-          <button className="button" onClick={() => notify("任务和结果已保存到本地浏览器。", "success")}>保存备份</button>
-          <button className="button" onClick={() => setTasks([])}>清空任务</button>
-          {data.desktopMode && <button className="button" onClick={() => { callDesktop("stopTask", accountId); setLive(false); }}>停止采集</button>}
-        </fieldset>
-      </div>
-      <div className="action-row"><NoteSelectAll rows={authorNotes} selected={selected} setSelected={setSelected} /><strong>作者笔记 <span className="selection-count">{authorNotes.length} 条</span></strong><span className="spacer" /><button className="button" onClick={() => downloadCsv(`${accountName}-作者笔记.csv`, authorNotes, [{ key: "author", label: "作者" }, { key: "title", label: "标题" }, { key: "link", label: "笔记链接" }, { key: "likes", label: "点赞数" }, { key: "type", label: "类型" }])}><IconDownload size={16} aria-hidden="true" />导出</button></div>
-      <NoteResults key={accountId} rows={authorNotes} selected={selected} setSelected={setSelected} onOpenLink={openNote} onQueueComments={onQueueComments} onQueueOperations={onQueueOperations} onCollectComments={onCollectComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={onViewComments} onClone={onClone} />
-    </div>
-  );
-}
-
-
-function AutomationPanel(props) {
-  const [dmActive, setDmActive] = useState(false);
-  const mode = props.state.mode === "direct-message" ? "direct-message" : "interaction";
-  const locked = props.state.running || dmActive || props.accountBusy;
-  return <div className="automation-workspace">
-    <div className="automation-modes" role="group" aria-label="自动化模式">
-      <button type="button" aria-pressed={mode === "interaction"} disabled={locked} onClick={() => props.setState({ mode: "interaction" })}>笔记互动</button>
-      <button type="button" aria-pressed={mode === "direct-message"} disabled={locked} onClick={() => props.setState({ mode: "direct-message" })}>评论区私信</button>
-    </div>
-    <div className="automation-content" hidden={mode !== "interaction"}><OperationPanel {...props} otherBusy={dmActive || props.accountBusy} /></div>
-    <div className="automation-content" hidden={mode !== "direct-message"}><DirectMessagePanel accountId={props.accountId} config={props.dmConfig} setConfig={props.setDmConfig} tasks={props.tasks} setTasks={props.setTasks} desktopMode={props.data.desktopMode} otherBusy={props.state.running || Boolean(props.captureBusy) || Boolean(props.accountBusy && !dmActive)} notify={props.notify} onActive={setDmActive} /></div>
-  </div>;
-}
-
-function OperationPanel({ accountId, data, state, setState, tasks, setTasks, setCurrentUrl, setLive, notify, openNote, otherBusy }) {
-  const {
-    url = EXPLORE_URL,
-    commentText = "支持支持",
-    likeEnabled = true,
-    collectEnabled = true,
-    commentEnabled = false,
-    intervalSeconds = DEFAULT_OPERATION_INTERVAL_SECONDS,
-    intervalStatus = "",
-    running = false,
-  } = state;
-  const runtimesRef = useRef(new Map());
-  const selectedTasks = tasks.filter((task) => task.selected);
-
-  const runtimeFor = (id) => {
-    if (!runtimesRef.current.has(id)) runtimesRef.current.set(id, { stop: false, timer: null });
-    return runtimesRef.current.get(id);
-  };
-
-  useEffect(() => () => {
-    for (const runtime of runtimesRef.current.values()) {
-      runtime.stop = true;
-      if (runtime.timer) window.clearInterval(runtime.timer);
-    }
-  }, []);
-
-  const updateTask = (task, changes) => setTasks((previous) => previous.map((item) => (item.id || item.link) === (task.id || task.link) ? { ...item, ...changes } : item));
-  const toggleTask = (task, checked) => updateTask(task, { selected: checked });
-  const addManual = () => {
-    if (!/^https:\/\/www\.xiaohongshu\.com\/(explore|discovery\/item)\//.test(url)) { notify("请输入小红书笔记链接。", "error"); return; }
-    setTasks((previous) => mergeQueue(previous, [{ id: noteIdFromUrl(url), link: url, title: "手动添加的笔记" }]));
-    notify("已加入自动化任务列表。", "success");
-  };
-  const removeSelected = () => {
-    const count = selectedTasks.length;
-    setTasks((previous) => previous.filter((task) => !task.selected));
-    notify(count ? `已移除 ${count} 个操作任务。` : "请先勾选任务。", count ? "success" : "info");
-  };
-  const pauseBetweenTasks = async (milliseconds, runtime) => {
-    const total = Math.max(0, Math.round(milliseconds));
-    for (let elapsed = 0; elapsed < total && !runtime.stop; elapsed += 250) await sleep(Math.min(250, total - elapsed));
-  };
-  const start = async () => {
-    if (otherBusy) { notify("该账号正在执行其他任务，请先停止当前任务。", "error"); return; }
-    if (!data.desktopMode) { notify("真实互动操作只在桌面版的嵌入页面中执行。", "error"); return; }
-    if (!selectedTasks.length) { notify("请先勾选至少一个笔记任务。", "error"); return; }
-    if (!likeEnabled && !collectEnabled && !commentEnabled) { notify("请至少启用一项操作。", "error"); return; }
-    if (commentEnabled && Array.from(commentText.trim()).length < 2) { notify("启用评论时请至少填写 2 个字符，便于在正文中间加入句点和表情。", "error"); return; }
-
-    const runtime = runtimeFor(accountId);
-    runtime.stop = false;
-    setState({ intervalStatus: "", running: true });
-    setLive(true);
-    const selectedKeys = new Set(selectedTasks.map((task) => task.id || task.link));
-    setTasks((previous) => previous.map((task) => selectedKeys.has(task.id || task.link) ? {
-      ...task,
-      status: "待执行",
-      likeStatus: likeEnabled ? "待执行" : "未启用",
-      collectStatus: collectEnabled ? "待执行" : "未启用",
-      commentStatus: commentEnabled ? "待执行" : "未启用",
-      elapsedSeconds: 0,
-    } : task));
-    let completed = 0;
-    for (let index = 0; index < selectedTasks.length; index += 1) {
-      if (runtime.stop) break;
-      const task = selectedTasks[index];
-      const preparedComment = commentEnabled ? randomizeComment(commentText).text : "";
-      const startedAt = Date.now();
-      const readElapsed = () => Math.floor((Date.now() - startedAt) / 1000);
-      updateTask(task, {
-        status: taskTimingLabel("running", 0),
-        likeStatus: likeEnabled ? "进行中" : "未启用",
-        collectStatus: collectEnabled ? "进行中" : "未启用",
-        commentStatus: commentEnabled ? "进行中" : "未启用",
-        sentComment: preparedComment,
-        elapsedSeconds: 0,
-      });
-      runtime.timer = window.setInterval(() => {
-        const elapsedSeconds = readElapsed();
-        updateTask(task, { status: taskTimingLabel("running", elapsedSeconds), elapsedSeconds });
-      }, 1000);
-      try {
-        const result = await callDesktop("operateNote", accountId, {
-          note: { id: task.id, link: task.link, title: task.title },
-          actions: { like: likeEnabled, collect: collectEnabled, comment: preparedComment },
-        });
-        window.clearInterval(runtime.timer);
-        runtime.timer = null;
-        const outcomes = [
-          ["like", result.actions?.like],
-          ["collect", result.actions?.collect],
-          ["comment", result.actions?.comment],
-        ].filter(([, outcome]) => Boolean(outcome));
-        const confirmed = outcomes.every(([action, outcome]) => isActionComplete(action, outcome));
-        const elapsedSeconds = readElapsed();
-        updateTask(task, {
-          status: taskTimingLabel(confirmed ? "completed" : "unconfirmed", elapsedSeconds),
-          likeStatus: actionResultLabel("like", result.actions?.like),
-          collectStatus: actionResultLabel("collect", result.actions?.collect),
-          commentStatus: actionResultLabel("comment", result.actions?.comment),
-          elapsedSeconds,
-        });
-        setCurrentUrl(result.url);
-        completed += 1;
-      } catch (error) {
-        window.clearInterval(runtime.timer);
-        runtime.timer = null;
-        const elapsedSeconds = readElapsed();
-        updateTask(task, { status: taskTimingLabel("failed", elapsedSeconds), likeStatus: likeEnabled ? "失败" : "未启用", collectStatus: collectEnabled ? "失败" : "未启用", commentStatus: commentEnabled ? "失败" : "未启用", elapsedSeconds });
-        notify(`“${task.title}”执行失败：${error.message}`, "error");
-      }
-      if (index < selectedTasks.length - 1 && !runtime.stop) {
-        const randomizedInterval = randomizeOperationInterval(intervalSeconds);
-        setState({ intervalStatus: `本次实际间隔 ${randomizedInterval.totalLabel}（随机浮动 ${randomizedInterval.offsetLabel}）` });
-        await pauseBetweenTasks(randomizedInterval.milliseconds, runtime);
-        setState({ intervalStatus: "" });
-      }
-    }
-    setState({ intervalStatus: "", running: false });
-    setLive(false);
-    notify(runtime.stop ? `已停止，共处理 ${completed} 条。` : `队列执行结束，共处理 ${completed} 条；请检查逐项状态。`, runtime.stop ? "info" : "success");
-  };
-  const stop = () => {
-    runtimeFor(accountId).stop = true;
-    notify("将在当前笔记处理结束后停止。", "info");
-  };
-
-  return (
-    <div className="panel-body operation-panel">
-      <div className="operation-controls">
-        <fieldset className="operation-link-box"><legend>自动化任务</legend>
-          <div className="inline-form"><input aria-label="自动化笔记链接" disabled={running} value={url} onChange={(event) => setState({ url: event.target.value })} /><button className="button" disabled={running} onClick={addManual}><IconPlus size={16} aria-hidden="true" />添加链接</button><button className="icon-button" title="删除选中任务" aria-label="删除选中任务" disabled={!selectedTasks.length || running} onClick={removeSelected}><IconTrash size={16} aria-hidden="true" /></button></div>
-        </fieldset>
-        <fieldset className="operation-config"><legend>执行配置</legend>
-          <label><input type="checkbox" checked={likeEnabled} onChange={(event) => setState({ likeEnabled: event.target.checked })} /> 点赞</label>
-          <label><input type="checkbox" checked={collectEnabled} onChange={(event) => setState({ collectEnabled: event.target.checked })} /> 收藏</label>
-          <label><input type="checkbox" checked={commentEnabled} onChange={(event) => setState({ commentEnabled: event.target.checked })} /> 发布评论</label>
-          <label>间隔 <input className="short" aria-label="自动化间隔秒数" type="number" min="1" max="36000" step="0.1" disabled={running} value={intervalSeconds} onChange={(event) => setState({ intervalSeconds: event.target.value })} onBlur={() => setState({ intervalSeconds: normalizeOperationIntervalSeconds(intervalSeconds) })} /> 秒</label>
-          {commentEnabled && <textarea aria-label="评论内容" value={commentText} onChange={(event) => setState({ commentText: event.target.value })} placeholder="输入评论正文" />}
-          {intervalStatus && <span className="interval-random-hint" role="status">{intervalStatus}</span>}
-          <details className="operation-rules"><summary>执行规则</summary><span>间隔随机浮动 ±1 秒；评论发送前会随机加入 1 个“.”和 1 个 emoji。</span></details>
-        </fieldset>
-      </div>
-      <div className="action-row">
-        <strong className="result-count">{tasks.length} 条任务</strong><span className="selection-count">已选 {selectedTasks.length}</span>
-        <span className="spacer" />
-        {running ? <button className="button primary" onClick={stop}>停止执行</button> : <button className="button primary" disabled={!selectedTasks.length || otherBusy} onClick={start}><IconPlayerPlay size={16} aria-hidden="true" />开始执行</button>}
-        <ActionMenu>
-          <button type="button" disabled={running || !tasks.length} onClick={() => setTasks((previous) => previous.map((task) => ({ ...task, selected: true })))}>全选任务</button>
-          <button type="button" disabled={running || !selectedTasks.length} onClick={() => setTasks((previous) => previous.map((task) => ({ ...task, selected: false })))}>取消选择</button>
-          <button type="button" disabled={running || !tasks.length} onClick={() => setTasks([])}><IconTrash size={16} aria-hidden="true" />清空列表</button>
-        </ActionMenu>
-      </div>
-      <div className="table-wrap"><table><thead><tr><th className="check"><input aria-label="全选操作任务" type="checkbox" disabled={running || !tasks.length} checked={tasks.length > 0 && tasks.every((task) => task.selected)} onChange={(event) => setTasks((previous) => previous.map((task) => ({ ...task, selected: event.target.checked })))} /></th><th className="number">序号</th><th>笔记</th><th className="link-col">链接</th><th className="op-status">点赞</th><th className="op-status">评论</th><th className="op-status">收藏</th><th className="task-status">任务状态</th></tr></thead><tbody>{tasks.map((task, index) => <tr key={task.id || task.link} className={task.selected ? "selected" : ""}><td className="check"><input aria-label={`选择操作任务 ${task.title}`} type="checkbox" checked={Boolean(task.selected)} disabled={running} onChange={(event) => toggleTask(task, event.target.checked)} /></td><td className="number">{index + 1}</td><td className="note-title" title={task.title}>{task.title}</td><td className="link-col"><a className="note-link" href={task.link} target="_blank" rel="noreferrer" title={task.link} aria-label={`打开笔记：${task.title}`} onClick={(event) => openNote(event, task)}><IconExternalLink size={16} aria-hidden="true" /></a></td><td className="op-status">{task.likeStatus || "—"}</td><td className="op-status" title={task.sentComment ? `实际评论：${task.sentComment}` : "尚未生成评论"}>{task.commentStatus || "—"}</td><td className="op-status">{task.collectStatus || "—"}</td><td className="task-status">{task.status || "待执行"}</td></tr>)}{!tasks.length && <tr><td colSpan="8" className="empty">暂无任务</td></tr>}</tbody></table></div>
-    </div>
   );
 }
 
@@ -1454,8 +461,6 @@ export function App() {
   const [creatorPreviewAccount, setCreatorPreviewAccount] = useState("");
   const [creatorPaneName, setCreatorPaneName] = useState("");
   const commentStartLocks = useRef(new Set());
-  const detailLocks = useRef(new Set());
-  const [readingDraft, setReadingDraft] = useState({});
   const creatorForegroundLocks = useRef(new Set());
   const toastTimerRef = useRef(null);
   const accountsRef = useRef(accounts);
@@ -1465,7 +470,7 @@ export function App() {
   useEffect(() => { activeAccountRef.current = activeAccountId; }, [activeAccountId]);
 
   const notify = useCallback((message, type = "info") => {
-    setToast({ message, type });
+    setToast({ message: String(message).replace(/(https?:\/\/[^?#\s'"]+)[?#][^\s'"]*/gi, '$1'), type });
     window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
@@ -1551,6 +556,7 @@ export function App() {
   const setUi = (patch, accountId = activeAccountId) => setWorkspaceSection("ui", patch, accountId);
   const setActiveTab = (value) => setUi({ activeTab: value });
   const openWorkbenchTab = (value) => {
+    if (value !== activeTab) setToast(null);
     setCreatorPreviewAccount("");
     setAnalysisAccountId(null);
     setActiveTab(value);
@@ -1562,33 +568,11 @@ export function App() {
   const setOperationTasks = (value) => setWorkspaceList("operationTasks", value);
   const panelNotify = (message, type = "info") => notifyForAccount(activeAccountId, message, type);
   const draftBusy = Boolean(creatorNavigationBusy || workspace.ui.live || activeAccount?.operationActive);
-  const changeDraft = (id, updater) => updateWorkspace(activeAccountId, current => current.drafts.some(item => item.sourceId === id) ? {
-    ...current, drafts: current.drafts.map(item => item.sourceId === id ? updater(item) : item),
-  } : current);
-  const readDraft = async draft => {
-    if (!desktop?.noteClone || detailLocks.current.has(activeAccountId) || draftBusy) return;
-    detailLocks.current.add(activeAccountId);
-    setReadingDraft(previous => ({ ...previous, [activeAccountId]: draft.sourceId }));
-    try {
-      const result = await desktop.noteClone.detail(activeAccountId, { id: draft.sourceId, link: draft.link });
-      changeDraft(draft.sourceId, current => fillDraft(current, result));
-    } catch (error) {
-      changeDraft(draft.sourceId, current => ({ ...current, notice: `详情未补齐，现有草稿已保留。${String(error.message).split('Error: ').pop().split('https://')[0]}` }));
-    } finally {
-      detailLocks.current.delete(activeAccountId);
-      setReadingDraft(previous => ({ ...previous, [activeAccountId]: '' }));
-    }
-  };
-  const cloneNote = note => {
-    if (!note.id) return panelNotify('这条记录没有笔记 ID，无法克隆。', 'error');
-    const existing = workspace.drafts.find(item => item.sourceId === note.id);
-    if (!existing && workspace.drafts.length >= DRAFT_LIMIT) return panelNotify(`草稿已满（${DRAFT_LIMIT} 条），请先导出或删除不需要的草稿。`, 'error');
-    const draft = existing || newDraft(note);
-    if (!existing && draftBusy) draft.notice = '账号任务进行中，已保留列表信息。任务结束后可点「补读详情」。';
-    updateWorkspace(activeAccountId, current => ({ ...current, drafts: current.drafts.some(item => item.sourceId === draft.sourceId) ? current.drafts : [draft, ...current.drafts], ui: { ...current.ui, activeTab: 'drafts', selectedDraft: draft.sourceId } }));
-    if (!existing) readDraft(draft);
-  };
-  const selectedDraft = workspace.drafts.find(item => item.sourceId === workspace.ui.selectedDraft) || workspace.drafts[0];
+  const { cloneNote, editor } = useNoteClone({ accountId: activeAccountId, workspace, updateWorkspace, busy: draftBusy, notify: panelNotify });
+  const mainTab = activeTab === 'author' ? 'search' : activeTab;
+  const currentModule = visibleTabs.find(tab => tab.id === mainTab);
+  const captureRunning = Boolean(activeAccount?.capture?.active);
+  const motionStage = captureRunning ? 'capture' : workspace.operation?.running || activeAccount?.operationActive ? 'running' : 'idle';
   const analysisOpen = analysisAccountId !== null;
   const previewOpen = Boolean(creatorPreviewAccount && creatorPreviewAccount === activeAccountId && activeTab === "creators" && !analysisOpen);
   const paneOpen = previewOpen && typeof desktop?.creators?.setPaneBounds === "function";
@@ -1635,7 +619,7 @@ export function App() {
           .find((value) => typeof value === "boolean");
         if (typeof explicitActive === "boolean") setWorkspaceSection("ui", { live: explicitActive }, accountId);
         updateWorkspace(accountId, (current) => ({ ...current, commentTasks: updateCommentTaskStatus(current.commentTasks, status) }));
-        if (status.phase === "error") notifyForAccount(accountId, status.message || "任务执行异常。", "error");
+        if (status.phase === "error" && !status.startupFailed) notifyForAccount(accountId, status.message || "任务执行异常。", "error");
         else if (status.phase === "warning" && status.message?.startsWith("已暂停自动翻页")) notifyForAccount(accountId, status.message, "info");
         else if (status.phase === "stopped") notifyForAccount(accountId, status.message || "任务已停止。", "success");
       }));
@@ -1651,21 +635,23 @@ export function App() {
     }
     const preview = document.querySelector(".browser-preview");
     const browserPane = preview?.closest(".browser-pane");
+    const dashboard = dashboardOpen ? document.querySelector('.data-dashboard') : null;
     if (!preview) return undefined;
     const updateBounds = () => {
       desktop.setBrowserBounds(clampBrowserBounds(
         preview.getBoundingClientRect(),
         browserPane?.getBoundingClientRect(),
-        { width: window.innerWidth, height: window.innerHeight },
+        { width: dashboard?.getBoundingClientRect().left ?? window.innerWidth, height: window.innerHeight },
       ));
     };
     const observer = new ResizeObserver(updateBounds);
     observer.observe(preview);
     if (browserPane) observer.observe(browserPane);
+    if (dashboard) observer.observe(dashboard);
     window.addEventListener("resize", updateBounds);
     const frame = requestAnimationFrame(updateBounds);
     return () => { observer.disconnect(); window.removeEventListener("resize", updateBounds); cancelAnimationFrame(frame); };
-  }, [activeAccountId, analysisOpen, desktop, desktopMode, settingsTab, accountDialog, paneOpen]);
+  }, [activeAccountId, analysisOpen, desktop, desktopMode, settingsTab, accountDialog, paneOpen, dashboardOpen]);
 
   useEffect(() => {
     if (!desktopMode || typeof desktop?.setDataDashboardOpen !== "function") return;
@@ -1952,7 +938,7 @@ export function App() {
   return (
     <main className={`app-shell ${analysisOpen ? "analysis-view" : ""} ${dashboardOpen ? "dashboard-open" : ""}`}>
       <header className="titlebar">
-        <div className="brand-lockup" title={`多平台采集工作台 v${__APP_VERSION__}`}><img className="brand-mark" src={`${import.meta.env.BASE_URL}assets/ai-collector-icon.png`} alt="AI 采集" /><strong>{platform === "douyin" ? "抖音评论工作台" : "小红书采集工作台"}</strong><span className="app-version" aria-label={`软件版本 ${__APP_VERSION__}`}>v{__APP_VERSION__}</span>{["available", "downloading", "downloaded"].includes(updates.state.status) && <button className="icon-button app-update-notice" type="button" title={updates.state.status === "downloaded" ? "更新已下载" : "发现新版本"} aria-label="查看软件更新" onClick={() => setSettingsTab("general")}><IconDownload size={15} /></button>}</div>
+        <div className="brand-lockup" title={`多平台采集工作台 v${__APP_VERSION__}`}><StudioMark/><strong>{platform === "douyin" ? "抖音评论工作台" : "小红书采集工作台"}</strong><span className="app-version" aria-label={`软件版本 ${__APP_VERSION__}`}>v{__APP_VERSION__}</span>{["available", "downloading", "downloaded"].includes(updates.state.status) && <button className="icon-button app-update-notice" type="button" title={updates.state.status === "downloaded" ? "更新已下载" : "发现新版本"} aria-label="查看软件更新" onClick={() => setSettingsTab("general")}><IconDownload size={15} /></button>}</div>
         <AccountBar
           accounts={accounts}
           activeAccountId={activeAccountId}
@@ -1971,7 +957,7 @@ export function App() {
         />
         <button className="icon-button" type="button" title="全局设置" aria-label="全局设置" onClick={() => setSettingsTab('ai')}><IconSettings size={17} /></button>
       </header>
-      <nav className="tabs" aria-label="采集模块">{visibleTabs.map(({ icon: Icon, ...tab }) => <button key={tab.id} type="button" className={activeTab === tab.id ? "active" : ""} aria-current={activeTab === tab.id ? "page" : undefined} disabled={tab.disabled || !activeAccountId} onClick={() => openWorkbenchTab(tab.id)}><Icon size={17} stroke={1.8} aria-hidden="true" />{tab.label}</button>)}</nav>
+      <nav className="tabs" aria-label="采集模块">{visibleTabs.map(({ icon: Icon, ...tab }) => <button key={tab.id} type="button" className={mainTab === tab.id ? "active" : ""} aria-current={mainTab === tab.id ? "page" : undefined} disabled={tab.disabled || !activeAccountId} onClick={() => openWorkbenchTab(tab.id)}><Icon size={22} stroke={1.7} aria-hidden="true" />{tab.label}</button>)}</nav>
       <div className={`workspace${paneOpen ? " creator-pane-open" : previewOpen ? " creator-preview-open" : ""}`}>
         {!analysisOpen && <BrowserPane account={activeAccount} keyword={keyword} currentUrl={currentUrl} live={live} muted={muted} extensionMode={data.extensionMode} desktopMode={data.desktopMode} navigationBusy={browserNavigationBusy} onHome={goHome} onReload={reloadBrowser} onMuted={setMuted} onReturnToCards={creatorPreviewAccount && creatorPreviewAccount === activeAccountId && activeTab === "creators" ? () => setCreatorPreviewAccount("") : null} />}
         <section className="workbench">
@@ -1993,13 +979,22 @@ export function App() {
             <div className="account-required"><IconUserCircle size={36} stroke={1.5} /><strong>先添加一个账号</strong><span>创建独立登录空间后，即可在左侧登录并开始采集。</span><button className="button primary" type="button" onClick={() => setAccountDialog({ mode: "add", suggestedName: "账号 1" })}>添加账号</button></div>
           ) : (
             <>
+              {mainTab !== 'drafts' && <div className="module-head">
+                <h1>{currentModule?.label}</h1>
+                {mainTab === 'search' && <span className="library-count" title="已采集笔记数">{data.notes.length.toLocaleString()}</span>}
+                <TaskMotion stage={motionStage} variant="ribbon" />
+                {mainTab === 'search' && <nav className="collection-switch" aria-label="采集来源">
+                  <button aria-pressed={activeTab === 'search'} onClick={() => setActiveTab('search')}><IconSearch size={15} aria-hidden="true"/>关键词搜索</button>
+                  <button aria-pressed={activeTab === 'author'} onClick={() => setActiveTab('author')}><IconUserCircle size={16} aria-hidden="true"/>作者笔记</button>
+                </nav>}
+              </div>}
               {platform !== "douyin" && <>
               <div className="panel-route" hidden={activeTab !== "safe"}><AutomationPanel accountId={activeAccountId} data={data} state={workspace.operation} setState={(value) => setWorkspaceSection("operation", value)} dmConfig={workspace.directMessages} setDmConfig={(value) => setWorkspaceSection("directMessages", value)} accountBusy={Boolean(activeAccount?.operationActive)} captureBusy={Boolean(activeAccount?.capture?.active && activeAccount?.operationKind !== "direct-message")} tasks={operationTasks} setTasks={setOperationTasks} setCurrentUrl={setCurrentUrl} setLive={setLive} notify={panelNotify} openNote={openNote} /></div>
-              <div className="panel-route" hidden={activeTab !== "search"}><SearchPanel accountId={activeAccountId} accountName={accountName} capture={activeAccount?.capture} data={data} state={workspace.search} setState={(value) => setWorkspaceSection("search", value)} keyword={keyword} setKeyword={setKeyword} setCurrentUrl={setCurrentUrl} live={live} setLive={setLive} notify={panelNotify} openNote={openNote} onQueueComments={queueComments} onQueueOperations={queueOperations} onCollectComments={collectNoteComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={viewCollectedComments} onClone={cloneNote} /></div>
+              <div className="panel-route" hidden={activeTab !== "search"}><SearchPanel visible={activeTab === 'search'} accountId={activeAccountId} accountName={accountName} capture={activeAccount?.capture} data={data} state={workspace.search} setState={(value) => setWorkspaceSection("search", value)} keyword={keyword} setKeyword={setKeyword} setCurrentUrl={setCurrentUrl} live={live} setLive={setLive} notify={panelNotify} openNote={openNote} onQueueComments={queueComments} onQueueOperations={queueOperations} onCollectComments={collectNoteComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={viewCollectedComments} onClone={cloneNote} /></div>
               <div className="panel-route" hidden={activeTab !== "author"}><AuthorPanel accountId={activeAccountId} accountName={accountName} data={data} state={workspace.author} setState={(value) => setWorkspaceSection("author", value)} setCurrentUrl={setCurrentUrl} setLive={setLive} notify={panelNotify} openNote={openNote} onQueueComments={queueComments} onQueueOperations={queueOperations} onCollectComments={collectNoteComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={viewCollectedComments} onClone={cloneNote} /></div>
-              {activeTab === 'drafts' && <div className="panel-route"><NoteClonePanel key={`${activeAccountId}:${selectedDraft?.sourceId}`} drafts={workspace.drafts} selectedId={selectedDraft?.sourceId} accountId={activeAccountId} accountName={accountName} busy={draftBusy} readingId={readingDraft[activeAccountId]} storageFailed={storageFailed}
-                onSelect={id => setUi({ selectedDraft: id })} onChange={changeDraft} onDelete={id => setWorkspaceList('drafts', rows => rows.filter(item => item.sourceId !== id))} onSearch={() => openWorkbenchTab('search')}
-                onRead={readDraft} onSource={openNote} onPublishPage={desktopMode ? () => callDesktop('navigate', activeAccountId, 'https://creator.xiaohongshu.com/publish/publish').catch(() => panelNotify('未能打开发布页，请检查网络或账号状态。', 'error')) : null} /></div>}
+              {activeTab === 'drafts' && <div className="panel-route"><NoteClonePanel key={`${activeAccountId}:${editor.selectedId}`} {...editor} drafts={workspace.drafts} accountId={activeAccountId} accountName={accountName} busy={draftBusy} storageFailed={storageFailed}
+                onSelect={id => setUi({ selectedDraft: id })} onConfigure={setSettingsTab} onSearch={() => openWorkbenchTab(workspace.ui.draftFrom === 'author' ? 'author' : 'search')}
+                onSource={openNote} onPublishPage={desktopMode ? () => callDesktop('navigate', activeAccountId, 'https://creator.xiaohongshu.com/publish/publish').catch(() => panelNotify('未能打开发布页，请检查网络或账号状态。', 'error')) : null} /></div>}
               <div className="panel-route" hidden={activeTab !== "creators"}><CreatorDiscoveryPanel key={activeAccountId} accountId={activeAccountId} desktopMode={data.desktopMode} state={workspace.creators} setState={(value) => setWorkspaceSection("creators", value)} busy={creatorNavigationBusy} navigationBusy={creatorNavigationBusy} notify={panelNotify} onOpenProfile={openCreatorProfile} onOpenConversation={openCreatorConversation} onOpenTaskPage={openCreatorTaskPage} /></div>
               </>}
               <div className="panel-route" hidden={activeTab !== "comments"}><CommentsPanel key={activeAccountId} accountId={activeAccountId} accountName={accountName} data={data} state={workspace.commentsPanel} setState={(value) => setWorkspaceSection("commentsPanel", value)} tasks={commentTasks} onStart={collectNoteComments} onStop={stopCommentCollection} onOpen={openCommentNote} activeNoteId={activeCommentNoteId} starting={commentStarting} notify={panelNotify} downloadCsv={downloadCsv} active={activeTab === "comments"} settingsRevision={settingsRevision} runtimeStatus={runtimeStatuses[activeAccountId]} onConfigure={() => setSettingsTab("ai")} /></div>
@@ -2008,7 +1003,7 @@ export function App() {
         </section>
         {paneOpen && <CreatorPagePane accountId={activeAccountId} nickname={creatorPaneName} api={desktop.creators} busy={Boolean(creatorOpeningByAccount[activeAccountId])} hidden={Boolean(settingsTab || accountDialog || dashboardOpen)} onClose={() => setCreatorPreviewAccount("")} notify={panelNotify} />}
       </div>
-      <footer className="statusbar"><span className="account-status" title={accountName}><StatusDot active={live || activeAccount?.loginPhase === "logged-in"} phase={live ? "running" : activeAccount?.loginPhase} />{live ? `${accountName} · 运行中` : `${accountName} · ${activePhase}`}</span><span>{desktopMode ? `${loggedInCount} 个账号已登录${runningCount ? ` · ${runningCount} 个运行中` : ""}` : "演示模式 · 采集需桌面版"}</span><span className="status-grow" title="每个账号的页面、采集结果和操作队列独立存储，不导出 Cookie">本地存储 · 账号隔离</span></footer>
+      <footer className="statusbar"><span className="account-status" title={accountName}><StatusDot active={live || activeAccount?.loginPhase === "logged-in"} phase={live ? "running" : activeAccount?.loginPhase} />{live ? `${accountName} · 运行中` : `${accountName} · ${activePhase}`}</span><span>{desktopMode ? `${loggedInCount} 个账号已登录${runningCount ? ` · ${runningCount} 个运行中` : ""}` : "演示模式 · 采集需桌面版"}</span><span className="status-grow" title="每个账号的页面、采集结果和操作队列独立存储，不导出 Cookie"><IconLock size={13} aria-hidden="true"/>本地存储 · 账号隔离</span></footer>
       {dashboardOpen && !analysisOpen && (
         <DataDashboard
           accounts={accounts}
@@ -2021,7 +1016,7 @@ export function App() {
         />
       )}
       {settingsTab && <SettingsDialog updates={updates} initialTab={settingsTab} accountName={accountName} muted={muted} onMuted={setMuted} onClose={() => setSettingsTab(null)} onSaved={() => setSettingsRevision((value) => value + 1)} />}
-      {toast && <div className={`toast ${toast.type}`}>{toast.message}</div>}
+      {toast && <div role="status" className={`toast ${toast.type}`}>{toast.message}</div>}
       {accountDialog && <AccountDialog key={`${accountDialog.mode}-${accountDialog.account?.id ?? "new"}`} dialog={accountDialog} busy={accountBusy} onCancel={() => !accountBusy && setAccountDialog(null)} onSubmit={submitAccountDialog} />}
     </main>
   );

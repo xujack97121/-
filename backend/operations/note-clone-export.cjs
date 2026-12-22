@@ -4,7 +4,7 @@ const { imageUrl } = require('../capture/note-clone.cjs');
 
 const formats = new Map([['image/jpeg', 'jpg'], ['image/png', 'png'], ['image/webp', 'webp'], ['image/avif', 'avif'], ['image/gif', 'gif']]);
 
-async function exportDraft(directory, draft, fetchImage = fetch) {
+async function exportDraft(directory, draft, fetchImage = fetch, readAsset) {
   const title = String(draft?.title || '').trim().slice(0, 300);
   const text = String(draft?.text || '').slice(0, 20000);
   const id = String(draft?.sourceId || '');
@@ -17,6 +17,12 @@ async function exportDraft(directory, draft, fetchImage = fetch) {
   const failed = [];
   for (const [index, value] of images.entries()) {
     try {
+      if (readAsset) {
+        const { bytes, type } = await readAsset(value);
+        await fs.writeFile(path.join(folder, `${String(index + 1).padStart(2, '0')}.${type}`), bytes);
+        saved++;
+        continue;
+      }
       const url = imageUrl(value);
       if (!url) throw new Error();
       const response = await fetchImage(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000) });

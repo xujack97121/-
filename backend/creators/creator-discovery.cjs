@@ -1,7 +1,8 @@
 const { randomUUID } = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 const data = require("./creator-data.cjs");
+const { openXhsSearch, isSearchTransition, SearchNavigationError } = require("../platform/xhs-search.cjs");
 const page = require("./creator-page.cjs");
-const { assessCreatorRelevance } = require("./creator-relevance.cjs");
 const { openConversationScript } = require("../operations/direct-message-page.cjs");
 
 const BODY_LIMIT = 2 * 1024 * 1024;
@@ -11,8 +12,7 @@ function createCreatorDiscovery({
   requireContext, createSearchWorker, createProfilePane, publishAccount = () => {}, onProgress = () => {},
   pollIntervalMs = 400, searchTimeoutMs = 45000, navigationTimeoutMs = 20000,
   conversationTimeoutMs = 12000, initialWaitMs = 6000, scrollIntervalMs = 2200, maxScrolls = 24,
-  profileIntervalMs = 2200, profileSettleMs = 1200, profileTimeoutMs = 7000,
-  maxCandidates = 120, verificationTimeoutMs = 8 * 60 * 1000,
+  maxCandidates = 120,
 }) {
   const states = new Map();
   const workers = new Map();
@@ -30,22 +30,16 @@ function createCreatorDiscovery({
     if (!states.has(accountId)) states.set(accountId, {
       accountId, runId: "", revision: 0, phase: "idle", active: false, keyword: "",
       minFollowers: null, maxFollowers: null, limit: 30, creators: new Map(), scanned: 0, message: "",
-      candidates: new Map(), stage: "idle", checked: 0, rejected: 0, insufficient: 0,
     });
     return states.get(accountId);
   };
   const snapshot = (accountId) => {
     const current = state(accountId);
-    const matched = [...current.creators.values()].filter((creator) => data.matchesFollowers(creator, current));
     return {
       accountId, runId: current.runId, revision: current.revision, phase: current.phase, active: current.active,
       keyword: current.keyword, minFollowers: current.minFollowers, maxFollowers: current.maxFollowers, limit: current.limit,
-      scanned: current.scanned, matched: matched.length,
-      stage: current.stage, candidates: current.candidates.size, checked: current.checked,
-      candidateCards: [...current.candidates.values()].map((card) => ({ ...card, tags: [...card.tags] })),
-      checkingId: current.active ? current.checkingId || "" : "",
-      rejected: current.rejected, insufficient: current.insufficient,
-      creators: matched.slice(0, current.limit).map((creator) => JSON.parse(JSON.stringify(creator))), message: current.message,
+      scanned: current.scanned, matched: current.creators.size,
+      creators: structuredClone([...current.creators.values()]), message: current.message,
     };
   };
   const publish = (current) => {
@@ -59,7 +53,6 @@ function createCreatorDiscovery({
   const check = (run) => { if (!alive(run)) throw CANCELLED; };
   const step = async (run, promise, timeoutMs = navigationTimeoutMs) => {
     check(run);
-    if (run.verificationDeadline && run.stage === "checking") timeoutMs = Math.max(1, Math.min(timeoutMs, run.verificationDeadline - Date.now()));
     let timer;
     try {
       const result = await Promise.race([
@@ -112,10 +105,9 @@ function createCreatorDiscovery({
       accountId: context.id, state: current, context, contents, foreground,
       operation, cancelled: false, cancelPromise: new Promise((resolve) => { cancel = resolve; }),
       cleanup: [], requests: new Map(), responses: new Map(), pendingBodies: new Set(),
-      mainFrameId: "", documentLoaderId: "", navigating: false, documentReady: false,
-      stage: "collecting", currentProfileId: "", navigationEpoch: 0, expectedUrl: "",
+      mainFrameId: "", documentLoaderId: "", documentRequestId: "",
     };
-    run.cancel = () => { run.cancelled = true; cancel(); };
+    run.cancel = () => { run.cancelled = true; run.searchNavigation?.abort(); cancel(); };
     return run;
   };
   const getWorker = (context) => {
@@ -154,40 +146,28 @@ function createCreatorDiscovery({
       await delay(run, Math.min(120, pollIntervalMs));
     }
   };
-  const navigate = async (run, url, stage, userId = "") => {
+  const navigate = async (run) => {
     check(run);
-    run.navigationEpoch += 1;
-    run.stage = stage;
-    run.currentProfileId = userId;
-    run.expectedUrl = url;
-    run.documentLoaderId = "";
-    run.documentRequestId = "";
-    run.requests.clear();
-    run.responses.clear();
-    run.departingUrl = run.contents.getURL();
+    const { keyword, minFollowers, maxFollowers } = run.state;
+    const url = data.searchUrl(keyword, minFollowers !== null || maxFollowers !== null);
+    run.searchNavigation = new AbortController();
     try {
-      await step(run, run.contents.loadURL(url));
-      if (stage === "checking") {
-        try { await awaitProfile(run, userId, run.departingUrl); }
-        catch (error) {
-          if (error !== CANCELLED) failRun(run, error.message);
-          throw CANCELLED;
-        }
-      }
-    } finally { run.departingUrl = ""; }
-    if (!matchesRunPage(run, run.contents.getURL())) {
-      failRun(run, "后台任务页面身份已变化，请检查任务页面后重试");
-      throw CANCELLED;
-    }
+      await openXhsSearch(run.contents, url, { creatorSearch: true, signal: run.searchNavigation.signal, timeoutMs: navigationTimeoutMs });
+      check(run);
+    } catch (error) {
+      check(run);
+      if (error instanceof SearchNavigationError) throw error;
+      if (error.code === "ERR_TOO_MANY_REDIRECTS") throw new Error("达人搜索页面反复重定向，请检查任务页面后重试");
+      throw new Error("达人搜索页面加载失败，请检查网络或任务页面后重试");
+    } finally { run.searchNavigation = null; }
   };
   const readPage = async (run, script, retry = true) => {
-    const epoch = run.navigationEpoch;
     const loader = run.documentLoaderId;
-    const result = await step(run, run.contents.executeJavaScript(script), 5000);
-    if (retry && epoch === run.navigationEpoch && !loader && run.documentLoaderId && matchesRunPage(run, run.contents.getURL())) {
+    const result = await step(run, run.contents.mainFrame.executeJavaScript(script), 5000);
+    if (retry && !loader && run.documentLoaderId && matchesRunPage(run, run.contents.getURL())) {
       return readPage(run, script, false);
     }
-    if (epoch !== run.navigationEpoch || loader !== run.documentLoaderId || !matchesRunPage(run, run.contents.getURL())) {
+    if (loader !== run.documentLoaderId || !matchesRunPage(run, run.contents.getURL())) {
       failRun(run, "后台任务页面已变化，已停止使用旧页面内容");
       throw CANCELLED;
     }
@@ -200,63 +180,56 @@ function createCreatorDiscovery({
     return result;
   };
   const ingest = (run, rows) => {
-    if (!alive(run) || run.stage !== "collecting") return 0;
+    if (!alive(run) || !rows.length) return;
     const current = run.state;
-    let changed = false;
     for (const row of rows) {
       const creator = data.normalizeCreator(row);
-      if (!creator || current.candidates.size >= run.candidateLimit && !current.candidates.has(creator.userId)) continue;
-      const previous = current.candidates.get(creator.userId);
-      const merged = data.mergeCreator(previous, creator);
-      if (!previous || JSON.stringify(previous) !== JSON.stringify(merged)) {
-        current.candidates.set(creator.userId, merged);
-        changed = true;
-      }
+      if (!creator || run.results.size >= maxCandidates && !run.results.has(creator.userId)) continue;
+      const previous = run.results.get(creator.userId);
+      run.results.set(creator.userId, data.mergeCreator(previous, creator));
     }
-    current.scanned = current.candidates.size;
-    if (changed) {
-      current.message = `已整理 ${current.scanned} 张候选卡片，尚未核验的作者不计入匹配人数`;
-      publish(current);
+    const creators = new Map(current.creators);
+    for (const userId of creators.keys()) {
+      const creator = run.results.get(userId);
+      if (data.matchesFollowers(creator, current)) creators.set(userId, creator);
+      else creators.delete(userId);
     }
-    return changed ? 1 : 0;
+    for (const [userId, creator] of run.results) {
+      if (creators.size >= current.limit) break;
+      if (data.matchesFollowers(creator, current)) creators.set(userId, creator);
+    }
+    if (current.scanned === run.results.size && isDeepStrictEqual(current.creators, creators)) return;
+    current.creators = creators;
+    current.scanned = run.results.size;
+    publish(current);
   };
-  const matchesRunPage = (run, url) => run.stage === "collecting"
-    ? data.isCreatorSearchPage(url, run.state.keyword) : Boolean(run.currentProfileId) && data.profileId(url) === run.currentProfileId;
+  const matchesRunPage = (run, url) => data.isCreatorSearchPage(url, run.state.keyword);
   const failRun = (run, message) => {
     if (!ownsRun(run) || run.cancelled) return;
     run.failure = message;
     run.cancel();
   };
   const onNetworkMessage = (run, method, params) => {
-    if (!alive(run) || !run.navigating) return;
+    if (!alive(run)) return;
     if (method === "Network.requestWillBeSent") {
       if (params.type === "Document" && params.frameId === run.mainFrameId) {
-        if (matchesRunPage(run, params.request?.url) && (!run.documentRequestId || params.requestId === run.documentRequestId)) {
+        const searchDocument = matchesRunPage(run, params.request?.url);
+        if (run.searchNavigation && (searchDocument || isSearchTransition(params.request?.url))) {
+          if (params.loaderId !== run.documentLoaderId) {
+            run.requests.clear();
+            run.responses.clear();
+          }
           run.documentLoaderId = params.loaderId || "";
           run.documentRequestId = params.requestId;
         }
         return;
       }
-      if (run.stage !== "collecting" || !run.documentLoaderId || params.frameId !== run.mainFrameId || params.loaderId !== run.documentLoaderId
+      if (!run.documentLoaderId || params.frameId !== run.mainFrameId || params.loaderId !== run.documentLoaderId
         || !data.isCreatorSearchPage(params.documentURL, run.state.keyword)
         || !data.isCreatorSearchRequest(params.request, run.state.keyword)) return;
-      run.requests.set(params.requestId, { url: params.request.url, loaderId: run.documentLoaderId, epoch: run.navigationEpoch });
+      run.requests.set(params.requestId, { url: params.request.url, loaderId: run.documentLoaderId });
     }
     if (method === "Network.responseReceived") {
-      if (run.stage === "checking" && params.frameId === run.mainFrameId && params.loaderId === run.documentLoaderId
-        && matchesRunPage(run, run.contents.getURL()) && [401, 403, 429].includes(params.response?.status)) {
-        let limitedApi = false;
-        try {
-          const url = new URL(params.response.url);
-          limitedApi = url.protocol === "https:" && !url.username && !url.password && !url.port
-            && (url.hostname === "xiaohongshu.com" || url.hostname.endsWith(".xiaohongshu.com"))
-            && url.pathname.startsWith("/api/");
-        } catch { /* Only a scoped platform API can pause profile checking. */ }
-        if (limitedApi) {
-          failRun(run, "平台限制了公开主页内容访问，已暂停核验，请检查后台任务页面后重试");
-          return;
-        }
-      }
       if (params.type === "Document" && params.frameId === run.mainFrameId
         && params.loaderId === run.documentLoaderId && params.requestId === run.documentRequestId
         && matchesRunPage(run, params.response?.url)
@@ -265,7 +238,7 @@ function createCreatorDiscovery({
         return;
       }
       const request = run.requests.get(params.requestId);
-      if (run.stage !== "collecting" || !request || request.epoch !== run.navigationEpoch || request.loaderId !== run.documentLoaderId || params.loaderId !== request.loaderId
+      if (!request || request.loaderId !== run.documentLoaderId || params.loaderId !== request.loaderId
         || params.frameId !== run.mainFrameId || !data.isCreatorSearchPage(run.contents.getURL(), run.state.keyword)
         || params.response?.url !== request.url) return;
       if ([401, 403, 429].includes(params.response.status)) {
@@ -283,7 +256,7 @@ function createCreatorDiscovery({
       if (!request || params.encodedDataLength > BODY_LIMIT) return;
       const pending = (async () => {
         const result = await step(run, run.contents.debugger.sendCommand("Network.getResponseBody", { requestId: params.requestId }), 5000);
-        if (run.stage !== "collecting" || request.epoch !== run.navigationEpoch || request.loaderId !== run.documentLoaderId
+        if (request.loaderId !== run.documentLoaderId
           || !data.isCreatorSearchPage(run.contents.getURL(), run.state.keyword)) return;
         if (typeof result.body !== "string" || result.body.length > BODY_LIMIT * 1.4) return;
         const body = result.base64Encoded ? Buffer.from(result.body, "base64").toString("utf8") : result.body;
@@ -310,11 +283,11 @@ function createCreatorDiscovery({
     run.contents.debugger.on("message", network);
     run.cleanup.push(() => run.contents.debugger.removeListener("message", network));
     const navigated = (event, legacyUrl, legacyMainFrame = true) => {
-      if ((event?.isMainFrame ?? legacyMainFrame) === false || !alive(run) || !run.navigating) return;
+      if ((event?.isMainFrame ?? legacyMainFrame) === false || !alive(run)) return;
       const url = event?.url ?? legacyUrl ?? run.contents.getURL();
-      if (run.departingUrl && url === run.departingUrl && run.contents.getURL() === run.departingUrl) return;
+      if (run.searchNavigation) return;
       if (!matchesRunPage(run, url) && !matchesRunPage(run, run.contents.getURL())) {
-        failRun(run, "后台任务页已离开本次达人核验页面，搜索已暂停");
+        failRun(run, "后台任务页已离开本次达人搜索页面，搜索已暂停");
       }
     };
     const documentNavigated = (_event, url) => navigated({ isMainFrame: true }, url);
@@ -337,81 +310,6 @@ function createCreatorDiscovery({
     run.responses.clear();
     unlock(run);
   };
-  async function checkCandidate(run, candidate) {
-    check(run);
-    await navigate(run, candidate.profileUrl, "checking", candidate.userId);
-    if (data.profileId(run.contents.getURL()) !== candidate.userId) throw new Error("候选作者主页身份不匹配");
-    const startedAt = Date.now();
-    let evidence = null;
-    let stableCount = -1;
-    let stable = 0;
-    while (Date.now() - startedAt < profileTimeoutMs) {
-      check(run);
-      if (data.profileId(run.contents.getURL()) !== candidate.userId) throw new Error("作者主页身份已变化");
-      const result = await readPage(run, page.readCreatorProfileScript({ userId: candidate.userId, maxNotes: 8 }));
-      if (result?.blocked) { failRun(run, result.blocked); throw CANCELLED; }
-      if (result?.pageMatches === false) throw new Error("公开主页身份无法确认");
-      const current = data.normalizeProfileEvidence(result, candidate.userId);
-      if (current) {
-        evidence = current;
-        stable = current.notes.length === stableCount ? stable + 1 : 0;
-        stableCount = current.notes.length;
-        if (Date.now() - startedAt >= profileSettleMs && (current.notes.length >= 8 || current.notes.length >= 3 && stable >= 2)) break;
-      }
-      await delay(run);
-    }
-    check(run);
-    return evidence;
-  }
-  async function verifyCandidates(run) {
-    const current = run.state;
-    run.stage = "checking";
-    current.stage = "checking";
-    run.requests.clear();
-    run.responses.clear();
-    const deadline = Date.now() + verificationTimeoutMs;
-    run.verificationDeadline = deadline;
-    for (const candidate of current.candidates.values()) {
-      check(run);
-      if (Date.now() >= deadline || current.creators.size >= current.limit) break;
-      if (current.checked) await delay(run, profileIntervalMs);
-      if (Date.now() >= deadline) break;
-      current.checkingId = candidate.userId;
-      current.message = `正在核验公开主页 ${current.checked + 1}/${current.candidates.size}，已综合匹配 ${current.creators.size} 位达人`;
-      publish(current);
-      let card = candidate;
-      let outcome = "insufficient";
-      try {
-        const evidence = await checkCandidate(run, candidate);
-        check(run);
-        if (evidence) {
-          const creator = {
-            ...data.mergeCreator(candidate, evidence.creator),
-            description: evidence.creator.description, tags: [...evidence.creator.tags],
-            followers: evidence.creator.followers, followerLabel: evidence.creator.followerLabel,
-          };
-          const relevance = assessCreatorRelevance({ keyword: current.keyword, creator, notes: evidence.notes });
-          card = creator;
-          if (relevance.status === "matched" && relevance.matched === true && data.matchesFollowers(creator, current)) {
-            current.creators.set(creator.userId, { ...creator, relevance });
-            outcome = "matched";
-          } else if (relevance.status !== "insufficient") outcome = "rejected";
-        }
-      } catch (error) {
-        if (error === CANCELLED) throw error;
-        check(run);
-      }
-      current.candidates.set(candidate.userId, { ...card, outcome });
-      if (outcome === "insufficient") current.insufficient += 1;
-      if (outcome === "rejected") current.rejected += 1;
-      current.checkingId = "";
-      current.checked += 1;
-      publish(current);
-    }
-    check(run);
-    current.message = `已核验 ${current.checked} 位候选作者，综合匹配 ${current.creators.size} 位达人`
-      + (current.checked < current.candidates.size && current.creators.size < current.limit ? "；已达到本次核验时间上限" : "");
-  }
   async function runSearch(run) {
     const current = run.state;
     try {
@@ -426,10 +324,7 @@ function createCreatorDiscovery({
         run.mainFrameId = tree?.frameTree?.frame?.id || "";
       } catch (error) { if (error === CANCELLED) throw error; }
       listen(run);
-      run.navigating = true;
-      await navigate(run, data.searchUrl(current.keyword), "collecting");
-      if (!data.isCreatorSearchPage(run.contents.getURL(), current.keyword)) throw new Error("未进入达人搜索页面，请检查账号登录或平台验证");
-      run.documentReady = true;
+      await navigate(run);
       let stalls = 0;
       let scrolls = 0;
       let lastScrollAt = 0;
@@ -443,30 +338,29 @@ function createCreatorDiscovery({
         if (!visible?.pageMatches) throw new Error("搜索页面已变化，请重新搜索");
         if (visible.blocked) throw new Error(visible.blocked);
         ingest(run, Array.isArray(visible.rows) ? visible.rows : []);
-        if (current.candidates.size >= run.candidateLimit) break;
+        const waiting = run.requests.size || run.responses.size || run.pendingBodies.size;
+        if (current.creators.size >= current.limit || (current.scanned >= maxCandidates && !waiting)) break;
         const changed = current.scanned !== previousSize;
         previousSize = current.scanned;
-        const waiting = run.requests.size || run.responses.size || run.pendingBodies.size;
         stalls = changed || waiting ? 0 : stalls + 1;
         if (!waiting && Date.now() - startedAt >= initialWaitMs
           && (visible.empty || stalls >= 7 || scrolls >= maxScrolls && stalls >= 3)) break;
-        if (scrolls < maxScrolls && Date.now() - lastScrollAt >= scrollIntervalMs) {
-          await step(run, run.contents.executeJavaScript(page.scrollCreatorSearchScript({ keyword: current.keyword })), 5000);
+        if (current.scanned < maxCandidates && scrolls < maxScrolls && Date.now() - lastScrollAt >= scrollIntervalMs) {
+          await step(run, run.contents.mainFrame.executeJavaScript(page.scrollCreatorSearchScript({ keyword: current.keyword })), 5000);
           scrolls += 1;
           lastScrollAt = Date.now();
         }
         await delay(run);
       }
       check(run);
-      await verifyCandidates(run);
       current.phase = "completed";
-      current.stage = "done";
-      const count = snapshot(current.accountId).creators.length;
-      if (!count && !current.scanned) current.message = "未读取到候选作者，请检查账号页面中的公开笔记搜索结果或更换关键词";
-      else if (!count) current.message += "；候选卡片已保留，尚无已核验匹配的达人";
+      if (!current.scanned) current.message = "未读到搜索结果，请检查账号页面或更换关键词";
+      else if (!current.creators.size && [...run.results.values()].every((creator) => creator.followers === null)) {
+        current.message = "搜索页未显示粉丝量，可将粉丝量改为「不限」后重试";
+      } else current.message = current.creators.size >= current.limit ? "已达到展示上限" : "查找完成";
     } catch (error) {
       current.phase = error === CANCELLED && !run.failure ? "stopped" : "paused";
-      current.message = run.failure || (error === CANCELLED ? "搜索已停止，已保留当前达人结果" : error.message || "达人搜索失败，请重试");
+      current.message = run.failure || (error === CANCELLED ? "已停止查找" : error.message || "达人搜索失败，请重试");
     } finally {
       if (!run.failure && !run.cancelled && !run.contents.isDestroyed() && run.contents.isLoading()) {
         try { run.contents.stop(); } catch { /* Only the task worker is stopped here. */ }
@@ -501,13 +395,12 @@ function createCreatorDiscovery({
       throw error;
     }
     Object.assign(current, settings, {
-      runId: operation.runId, phase: "searching", active: true, creators: new Map(), candidates: new Map(), scanned: 0,
-      stage: "collecting", checkingId: "", checked: 0, rejected: 0, insufficient: 0,
-      message: "正在通过公开笔记搜索收集候选作者，随后核验简介、标签和公开内容",
+      runId: operation.runId, phase: "searching", active: true, creators: new Map(), scanned: 0,
+      message: `正在搜索「${current.keyword}」`,
     });
     const run = makeRun(current, context, operation, worker.contents);
     run.worker = worker;
-    run.candidateLimit = Math.max(1, Math.min(maxCandidates, Math.max(30, current.limit * 3)));
+    run.results = new Map();
     current.run = run;
     publish(current);
     current.job = runSearch(run);
@@ -576,13 +469,11 @@ function createCreatorDiscovery({
     return job;
   }
   const visitProfile = async (run, creator, reuse = false) => {
-    const candidate = states.get(run.accountId)?.candidates.get(creator.userId);
-    const destination = candidate && (new URL(candidate.profileUrl).searchParams.has("xsec_token") || !new URL(creator.profileUrl).searchParams.has("xsec_token"))
-      ? data.validateCreator(candidate).profileUrl : creator.profileUrl;
-    const worker = workers.get(run.accountId);
-    const liveUrl = worker?.context === run.context && !worker.host.isDestroyed() ? worker.host.contents.getURL() : "";
+    const match = states.get(run.accountId)?.creators.get(creator.userId);
+    const destination = match && (new URL(match.profileUrl).searchParams.has("xsec_token") || !new URL(creator.profileUrl).searchParams.has("xsec_token"))
+      ? data.validateCreator(match).profileUrl : creator.profileUrl;
     const previousUrl = run.contents.getURL();
-    if (!reuse || data.profileId(previousUrl) !== creator.userId) await step(run, run.contents.loadURL(data.profileId(liveUrl) === creator.userId ? data.validateCreator({ ...creator, profileUrl: liveUrl }).profileUrl : destination));
+    if (!reuse || data.profileId(previousUrl) !== creator.userId) await step(run, run.contents.loadURL(destination));
     await awaitProfile(run, creator.userId, previousUrl);
   };
   async function openProfile(accountId, input) {

@@ -1,7 +1,4 @@
 .automation-workspace { height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
-.automation-modes { display: flex; gap: 0; padding: 8px 16px 0; border-bottom: 1px solid var(--line-soft); }
-.automation-modes button { min-height: 34px; padding: 6px 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; }
-.automation-modes button[aria-pressed="true"] { color: var(--coral-deep); border-bottom-color: var(--coral-deep); font-weight: 650; }
 .automation-modes button:disabled { opacity: .5; cursor: not-allowed; }
 .automation-content { min-height: 0; overflow: hidden; }
 .automation-content > .panel-body { height: 100%; }
@@ -35,8 +32,8 @@
 .dm-status-col { width: 130px; }
 .dm-cell-content { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .dm-cell-content small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
-.dm-dialog-backdrop { position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 14px; background: #493f3866; }
-.dm-confirm-dialog { width: 100%; max-width: 620px; max-height: 100%; display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 7px; background: var(--cream-50); box-shadow: 0 8px 30px #493f3826; }
+.dm-dialog-backdrop { position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 14px; background: #18192b52; backdrop-filter: blur(5px); }
+.dm-confirm-dialog { width: 100%; max-width: 620px; max-height: 100%; display: flex; flex-direction: column; gap: 12px; padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: white; box-shadow: var(--float-shadow); }
 .dm-dialog-heading, .dm-confirm-summary, .dm-dialog-footer { display: flex; align-items: center; gap: 10px; }
 .dm-dialog-heading h2 { margin: 0; flex: 1; font-size: 15px; color: var(--cocoa); }
 .dm-confirm-summary { flex-wrap: wrap; font-size: 12px; color: var(--muted); }

@@ -15,7 +15,7 @@ import {
 import { buildAnalyticsModel } from "../analytics/analytics.js";
 import "./data-dashboard.css";
 
-const chartColors = ["#d66f5f", "#4f806b", "#6685a0", "#b08a45", "#929b94"];
+const chartColors = ["var(--coral)", "var(--violet)", "#299e8a", "#f7ab52", "#85899e"];
 
 function formatNumber(value) {
   if (value == null || !Number.isFinite(Number(value))) return "--";
@@ -65,7 +65,7 @@ export function DataDashboard({ accounts, workspaces, rows, summary, activeAccou
   const [width, setWidth] = useState(480);
   const [zoom, setZoom] = useState(100);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
-  const maxWidth = Math.min(viewportWidth, Math.max(320, Math.min(1100, viewportWidth > 1560 ? viewportWidth - 720 : viewportWidth)));
+  const maxWidth = Math.min(viewportWidth, Math.max(320, Math.min(1100, viewportWidth > 1560 ? viewportWidth - 980 : viewportWidth)));
   const panelWidth = Math.min(width, maxWidth);
   useEffect(() => {
     const resize = () => setViewportWidth(window.innerWidth);

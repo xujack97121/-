@@ -2,28 +2,22 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { pathToFileURL } = require("node:url");
 const { app, BrowserWindow, WebContentsView, ipcMain, net, safeStorage, screen, shell, session, dialog } = require("electron");
-const { COMMENT_DOM_CAPTURE_SCRIPT, COMMENT_REPLY_EXPAND_SCRIPT } = require("./capture/comment-dom-capture.cjs");
-const {
-  discardPendingResponsesForRun,
-  isActiveCaptureRun,
-  normalizeCaptureTarget,
-  selectUniqueRowsWithinTarget,
-  selectCommentMetricUpdates,
-} = require("./capture/capture-lifecycle.cjs");
-const { normalizeCapture, normalizeDomComments } = require("./capture/normalizer.cjs");
-const { readNoteDetail } = require("./capture/note-clone.cjs");
-const { exportDraft } = require("./operations/note-clone-export.cjs");
+const { createCaptureEngine, makeCaptureState, captureCount } = require('./capture/capture-engine.cjs');
+const { NoteCovers } = require('./capture/note-covers.cjs');
+const { platformHome, isPlatformPage, platformNavigationUrl, douyinVideoUrl, isXhsCapturePage } = require('./platform/content-platforms.cjs');
+const { isDouyinCapturePage, DOUYIN_PAGE_STATE_SCRIPT } = require('./capture/douyin-capture.cjs');
+const { NoteCloneService } = require("./operations/note-clone-service.cjs");
+const { CloneStore } = require("./operations/clone-store.cjs");
+const { registerCloneIpc, createDetailReader } = require("./operations/clone-ipc.cjs");
+const { OperationQueue } = require('./operations/operation-queue.cjs');
 const { AccountRegistry } = require("./accounts/account-registry.cjs");
 const { resolveAppIconPath, setDockIconSafely } = require("./platform/app-icon.cjs");
 const { AiService } = require("./ai/ai-service.cjs");
 const { AppUpdates, requestReleaseRedirect } = require("./platform/app-updates.cjs");
 const { expandedDataDashboardBounds, fitWindowBounds } = require("./platform/data-dashboard-window.cjs");
 const { isAllowedRendererNavigation, resolveRendererDevUrl } = require("./platform/renderer-url.cjs");
-const { platformHome, isPlatformPage, platformNavigationUrl, isXhsCapturePage, xhsResponseScope, douyinVideoId, douyinVideoUrl, douyinResponseScope } = require("./platform/content-platforms.cjs");
-const { normalizeDouyinCapture, isDouyinCapturePage, DOUYIN_PAGE_STATE_SCRIPT, DOUYIN_COMMENT_SCROLL_SCRIPT, DOUYIN_AUTO_SCROLL_INTERVAL_MS, DOUYIN_MAX_AUTO_SCROLL_STEPS } = require("./capture/douyin-capture.cjs");
-const { DirectMessageService, MessageLedger, extractMainComments } = require("./operations/direct-message-service.cjs");
+const { DirectMessageService, MessageLedger } = require("./operations/direct-message-service.cjs");
 const { createDirectMessageHost } = require("./operations/direct-message-host.cjs");
-const dmPage = require("./operations/direct-message-page.cjs");
 const { createCreatorDiscovery } = require("./creators/creator-discovery.cjs");
 const { createCreatorWorkerFactory } = require("./creators/creator-worker.cjs");
 const { createCreatorPane, layoutCreatorPane } = require("./creators/creator-pane.cjs");
@@ -35,7 +29,10 @@ const APP_ICON_PATH = resolveAppIconPath({
   resourcesPath: process.resourcesPath,
   projectRoot: PROJECT_ROOT,
 });
-const MAX_BODY_BYTES = 15 * 1024 * 1024;
+const { startTask, stopAutoScroll, scrollOneStep, startAutoScroll, publishCapturePayload, readResponseBody, attachNetworkCapture, scheduleDebuggerRecovery } = createCaptureEngine({
+  sendStatus, sendToRenderer: (channel, payload) => sendToRenderer(channel, payload), noteIdFromUrl,
+  timers: { setTimeout, setInterval, clearTimeout, clearInterval },
+});
 
 app.setName("小红书多账号采集工作台");
 
@@ -43,6 +40,8 @@ let mainWindow;
 let accountRegistry;
 let aiService;
 let imageModelService;
+let noteClones;
+let testingImage = false;
 let appUpdates;
 let directMessages;
 let creators;
@@ -62,17 +61,6 @@ function isXhsPage(rawUrl) {
   return isPlatformPage(rawUrl, "xhs");
 }
 
-function isCollectableApi(rawUrl) {
-  try {
-    const url = new URL(rawUrl);
-    return url.protocol === "https:"
-      && (url.hostname === "xiaohongshu.com" || url.hostname.endsWith(".xiaohongshu.com"))
-      && url.pathname.includes("/api/");
-  } catch {
-    return false;
-  }
-}
-
 function isNoteId(value) {
   return /^[a-f\d]{24}$/i.test(String(value || ""));
 }
@@ -82,45 +70,11 @@ function noteIdFromUrl(rawUrl) {
   catch { return ""; }
 }
 
-function commentIdentity(comment, fallbackNoteId = "") {
-  if (comment?.platform === "douyin" && comment.id) return ["douyin", comment.noteId || fallbackNoteId, comment.id].join("\u0000");
-  return [comment?.noteId || fallbackNoteId, comment?.authorId || comment?.nickname, comment?.content]
-    .map((value) => String(value || "").trim())
-    .join("\u0000");
-}
-
-function makeCaptureState() {
-  return {
-    active: false,
-    runId: "",
-    kind: "notes",
-    target: 100,
-    seen: new Set(),
-    seenComments: new Set(),
-    commentMetrics: new Map(),
-    domCommentFingerprints: new Set(),
-    stalls: 0,
-    autoScrollSteps: 0,
-    noteId: "",
-    pendingStartRunId: "",
-    targetUrl: "",
-    navigationStarted: false,
-    error: "",
-    scrollTimer: undefined,
-    startTimer: undefined,
-    scrollBusy: false,
-  };
-}
-
 function requireContext(accountId) {
   const id = String(accountId || "").toLowerCase();
   const context = accountContexts.get(id);
   if (!context || context.disposed) throw new Error("账号页面不存在或正在重建");
   return context;
-}
-
-function captureCount(context) {
-  return context.capture.kind === "comments" ? context.capture.seenComments.size : context.capture.seen.size;
 }
 
 function hasNoteNavigationToken(rawUrl, expectedNoteId) {
@@ -185,142 +139,17 @@ async function resolveLiveNoteUrl(context, note) {
   throw new Error("旧链接缺少导航参数且未能重新定位，请重新采集对应关键词");
 }
 
-async function operateOnLoadedNote(context, actions) {
-  const config = {
-    like: Boolean(actions?.like),
-    collect: Boolean(actions?.collect),
-    comment: String(actions?.comment || "").trim().slice(0, 2000),
-  };
-  return context.view.webContents.executeJavaScript(`(async () => {
-    const config = ${JSON.stringify(config)};
-    const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-    const visible = (element) => {
-      if (!element) return false;
-      const rect = element.getBoundingClientRect();
-      const style = getComputedStyle(element);
-      return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
-    };
-    const firstVisible = (selectors) => {
-      for (const selector of selectors) {
-        const match = Array.from(document.querySelectorAll(selector)).find(visible);
-        if (match) return match;
-      }
-      return null;
-    };
-    const isActive = (element) => {
-      if (!element) return false;
-      const inspected = [element, ...element.querySelectorAll('*')].slice(0, 40);
-      return inspected.some((node) => {
-        const className = typeof node.className === 'string' ? node.className : node.getAttribute?.('class') || '';
-        const ariaPressed = node.getAttribute?.('aria-pressed');
-        const state = node.getAttribute?.('data-state') || '';
-        const fill = node.getAttribute?.('fill') || '';
-        const color = getComputedStyle(node).color || '';
-        return ariaPressed === 'true'
-          || /(^|[-_ ])(active|selected|liked|collected)([-_ ]|$)/i.test(className)
-          || /^(active|checked|on)$/i.test(state)
-          || /#ff2442|rgb\\(255,\\s*36,\\s*66\\)/i.test(fill + color);
-      });
-    };
-    const runToggle = async (enabled, selectors, label) => {
-      if (!enabled) return { status: 'skipped', message: '未启用' };
-      const element = firstVisible(selectors);
-      if (!element) return { status: 'missing', message: '页面中未找到' + label + '控件' };
-      if (isActive(element)) return { status: 'already', message: '原本已' + label };
-      element.scrollIntoView({ block: 'center', behavior: 'auto' });
-      element.click();
-      await wait(950);
-      return isActive(element)
-        ? { status: 'done', message: label + '成功' }
-        : { status: 'unconfirmed', message: '已触发' + label + '，页面状态未能确认' };
-    };
-    const runComment = async (text) => {
-      if (!text) return { status: 'skipped', message: '未启用' };
-      const editor = firstVisible([
-        '#content-textarea',
-        '.note-detail-mask textarea[placeholder*="说"]',
-        '.note-detail-mask [contenteditable="true"]',
-        '#noteContainer textarea[placeholder*="说"]',
-        '#noteContainer [contenteditable="true"]',
-        'textarea[placeholder*="说点什么"]',
-        '[contenteditable="true"][data-placeholder*="说"]'
-      ]);
-      if (!editor) return { status: 'missing', message: '页面中未找到评论输入框' };
-      editor.scrollIntoView({ block: 'center', behavior: 'auto' });
-      editor.focus();
-      if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
-        const prototype = editor instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
-        if (setter) setter.call(editor, text);
-        else editor.value = text;
-      } else {
-        const selection = getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        selection.removeAllRanges();
-        selection.addRange(range);
-        document.execCommand('insertText', false, text);
-      }
-      editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-      editor.dispatchEvent(new Event('change', { bubbles: true }));
-      await wait(350);
-      const container = editor.closest('.comment-input, .input-container, .bottom-container, form') || editor.parentElement?.parentElement || document;
-      let submit = firstVisible([
-        '.note-detail-mask button.submit',
-        '.note-detail-mask button[class*="submit"]',
-        '#noteContainer button.submit',
-        '#noteContainer button[class*="submit"]'
-      ]);
-      if (!submit) submit = Array.from(container.querySelectorAll('button,[role="button"]')).find((element) => visible(element) && /^发送$/.test((element.textContent || '').trim()));
-      if (!submit) return { status: 'missing', message: '评论已填入，但未找到发送按钮' };
-      if (submit.disabled || submit.getAttribute('aria-disabled') === 'true') return { status: 'unconfirmed', message: '发送按钮当前不可用，请检查登录或评论限制' };
-      submit.click();
-      const commentIsVisible = () => Array.from(document.querySelectorAll([
-        '#noteContainer .comment-item',
-        '.note-detail-mask .comment-item',
-        '[class*="comment-item"]',
-        '[class*="comment-list"] [class*="content"]'
-      ].join(','))).some((element) => element !== editor && visible(element) && (element.textContent || '').trim().includes(text));
-      const successNoticeIsVisible = () => Array.from(document.querySelectorAll('[role="alert"],[class*="toast"],[class*="message"]'))
-        .some((element) => visible(element) && /(评论|发布|发送).*(成功|完成)|成功.*(评论|发布|发送)/.test((element.textContent || '').trim()));
-      for (let attempt = 0; attempt < 10; attempt += 1) {
-        await wait(400);
-        const remaining = editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement ? editor.value : editor.textContent;
-        if (!String(remaining || '').trim() || commentIsVisible() || successNoticeIsVisible()) {
-          return { status: 'done', message: '评论已发送并完成页面确认' };
-        }
-      }
-      return { status: 'unconfirmed', message: '已点击发送，页面状态未能确认' };
-    };
-
-    await wait(700);
-    const like = await runToggle(config.like, [
-      '#noteContainer .like-wrapper',
-      '.note-detail-mask .like-wrapper',
-      '.engage-bar .like-wrapper',
-      '[class*="engage-bar"] [class*="like-wrapper"]'
-    ], '点赞');
-    const collect = await runToggle(config.collect, [
-      '#noteContainer .collect-wrapper',
-      '.note-detail-mask .collect-wrapper',
-      '.engage-bar .collect-wrapper',
-      '[class*="engage-bar"] [class*="collect-wrapper"]'
-    ], '收藏');
-    const comment = await runComment(config.comment);
-    return { like, collect, comment, pageUrl: location.href, title: document.title };
-  })()`, true);
-}
-
-async function operateNote(context, task) {
+const { operateOnLoadedNote } = require('./operations/note-page.cjs');
+async function operateNote(context, task, queueOperation) {
   if (context.platform === "douyin") throw new Error("抖音账号目前仅支持公开视频评论采集，不支持自动化操作");
   if (context.foregroundOperation?.active) throw new Error("正在打开达人主页或私信，请稍后再操作");
-  if (context.operation.active) throw new Error("该账号已有笔记操作正在进行");
+  if (context.operation.active && context.operation !== queueOperation) throw new Error("该账号已有笔记操作正在进行");
   if (context.capture.active) throw new Error("该账号正在采集，请先停止采集");
   const requestedActions = task?.actions || {};
   if (!requestedActions.like && !requestedActions.collect && !String(requestedActions.comment || "").trim()) {
     throw new Error("至少启用一项笔记操作");
   }
-  context.operation = { active: true, runId: randomUUID(), startedAt: Date.now() };
+  if (!queueOperation) context.operation = { active: true, runId: randomUUID(), startedAt: Date.now() };
   context.view.webContents.setBackgroundThrottling(false);
   stopAutoScroll(context);
   try {
@@ -335,7 +164,7 @@ async function operateNote(context, task) {
     sendStatus(context, confirmed ? "completed" : "warning", confirmed ? "当前笔记操作已完成" : "当前笔记有操作需要页面确认", { active: false, url, actions });
     return { ok: true, accountId: context.id, url: actions.pageUrl || url, actions };
   } finally {
-    context.operation = { active: false, runId: "", startedAt: 0 };
+    if (!queueOperation) context.operation = { active: false, runId: "", startedAt: 0 };
     if (!context.disposed && !context.view.webContents.isDestroyed()) context.view.webContents.setBackgroundThrottling(true);
     if (!context.disposed) {
       publishAccountStatus(context);
@@ -427,359 +256,6 @@ function sendStatus(context, phase, message, extra = {}) {
   publishAccountStatus(context);
 }
 
-function stopAutoScroll(context, reason = "已停止", phase = "stopped") {
-  const state = context.capture;
-  const stoppedRunId = state.runId;
-  if (state.scrollTimer) clearInterval(state.scrollTimer);
-  if (state.startTimer) clearTimeout(state.startTimer);
-  state.scrollTimer = undefined;
-  state.startTimer = undefined;
-  state.scrollBusy = false;
-  const wasActive = state.active;
-  const collected = captureCount(context);
-  const target = state.target;
-  discardPendingResponsesForRun(context.pendingResponses, stoppedRunId);
-  discardPendingResponsesForRun(context.requestRuns, stoppedRunId);
-  state.active = false;
-  state.runId = "";
-  state.pendingStartRunId = "";
-  if (phase === "error") state.error = reason;
-  if (!context.operation.active && !context.foregroundOperation?.active && !context.disposed && !context.view.webContents.isDestroyed()) {
-    context.view.webContents.setBackgroundThrottling(true);
-  }
-  if (wasActive) sendStatus(context, phase, reason, { collected, target, runId: stoppedRunId });
-  return { wasActive, runId: stoppedRunId, collected, target };
-}
-
-async function scrollOneStep(context, runId) {
-  const state = context.capture;
-  if (!state.active || state.runId !== runId || state.scrollBusy || context.disposed || context.view.webContents.isDestroyed()) return;
-  state.scrollBusy = true;
-  try {
-    if (context.platform === "douyin") {
-      if (!isDouyinCapturePage(context.view.webContents.getURL(), state.noteId)) {
-        stopAutoScroll(context, "已离开目标视频，评论采集已停止");
-        return;
-      }
-      const page = await context.view.webContents.executeJavaScript(DOUYIN_PAGE_STATE_SCRIPT);
-      if (!isActiveCaptureRun(context.capture, runId)) return;
-      if (page?.blocked) { stopAutoScroll(context, page.blocked, "error"); return; }
-      const result = await context.view.webContents.executeJavaScript(DOUYIN_COMMENT_SCROLL_SCRIPT);
-      if (!isActiveCaptureRun(context.capture, runId)) return;
-      if (result?.moved || result?.expanded) state.autoScrollSteps++;
-      if (state.autoScrollSteps >= DOUYIN_MAX_AUTO_SCROLL_STEPS) {
-        clearInterval(state.scrollTimer);
-        state.scrollTimer = undefined;
-        sendStatus(context, "warning", "已暂停自动翻页；仍在监听本视频，可在左侧手动滚动评论区继续采集", { collected: captureCount(context), target: state.target });
-        return;
-      }
-      state.stalls = result?.waiting || result?.atBottom && !result?.moved && !result?.expanded ? state.stalls + 1 : 0;
-      if (result?.waiting && state.stalls === 1) sendStatus(context, "collecting", "请在左侧打开视频评论区；正在监听该视频正常加载的评论", { collected: captureCount(context), target: state.target });
-      if (state.stalls >= 6) stopAutoScroll(context, result?.waiting
-        ? `未检测到可滚动的评论区，已保留 ${captureCount(context)} 条；请打开评论区后重新采集`
-        : `评论区暂未加载更多内容，已保留 ${captureCount(context)} 条，可重新采集`);
-      return;
-    }
-    if (state.targetUrl && !isXhsCapturePage(context.view.webContents.getURL(), state)) {
-      stopAutoScroll(context, "已离开目标页面，采集已停止");
-      return;
-    }
-    let expandedReplies = 0;
-    if (state.purpose === "direct-message") {
-      await harvestVisibleComments(context, runId);
-      if (!isActiveCaptureRun(context.capture, runId)) return;
-      const result = await context.view.webContents.executeJavaScript(dmPage.scrollCommentsScript());
-      if (!isActiveCaptureRun(context.capture, runId)) return;
-      state.stalls = result?.atBottom && !result?.moved ? state.stalls + 1 : 0;
-      if (state.stalls >= 6) stopAutoScroll(context, "主评论区暂未加载更多内容，已保留当前结果");
-      return;
-    }
-    if (state.kind === "comments") {
-      expandedReplies = await context.view.webContents.executeJavaScript(COMMENT_REPLY_EXPAND_SCRIPT);
-    }
-    const result = await context.view.webContents.executeJavaScript(`(() => {
-      const candidates = [document.scrollingElement, ...document.querySelectorAll('*')]
-        .filter((el) => el && el.scrollHeight > el.clientHeight + 120 && getComputedStyle(el).overflowY !== 'hidden')
-        .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
-      const scroller = candidates[0] || document.scrollingElement;
-      if (!scroller) return { moved: false, atBottom: true };
-      const before = scroller.scrollTop;
-      scroller.scrollBy({ top: Math.max(420, scroller.clientHeight * 0.82), behavior: 'smooth' });
-      const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      return { moved: scroller.scrollTop > before, atBottom: scroller.scrollTop >= max - 8, before, max };
-    })()`);
-    if (state.active && state.runId === runId && state.kind === "comments") await harvestVisibleComments(context, runId);
-    if (!state.active || state.runId !== runId) return;
-    state.stalls = !expandedReplies && result?.atBottom && !result?.moved ? state.stalls + 1 : 0;
-    if (state.stalls >= 6) stopAutoScroll(context, `页面已到底，共采集 ${captureCount(context)} 条`);
-  } catch (error) {
-    if (state.active && state.runId === runId) sendStatus(context, "warning", `页面滚动暂时不可用：${error.message}`);
-  } finally {
-    state.scrollBusy = false;
-  }
-}
-
-function startAutoScroll(context, runId) {
-  const state = context.capture;
-  if (!state.active || state.runId !== runId || context.disposed) return;
-  if (context.platform === "douyin" && state.autoScrollSteps >= DOUYIN_MAX_AUTO_SCROLL_STEPS) return;
-  if (state.scrollTimer) clearInterval(state.scrollTimer);
-  state.stalls = 0;
-  context.view.webContents.setBackgroundThrottling(false);
-  scrollOneStep(context, runId);
-  state.scrollTimer = setInterval(() => scrollOneStep(context, runId), context.platform === "douyin" ? DOUYIN_AUTO_SCROLL_INTERVAL_MS : 1400);
-  const message = state.kind === "comments"
-    ? state.purpose === "direct-message" ? "正在采集主评论用户，不展开楼中楼回复" : "真实页面已加载，正在读取已显示评论、展开回复并监听分页响应"
-    : "真实页面已加载，正在监听页面响应并滚动采集";
-  sendStatus(context, "collecting", context.platform === "douyin" ? "请在左侧打开评论区，正在监听目标视频的公开评论" : message, { collected: captureCount(context), target: state.target });
-}
-
-async function startTask(context, task, internal = {}) {
-  if (context.foregroundOperation?.active) throw new Error("正在打开达人主页或私信，请稍后再采集");
-  if (context.operation.active && !(internal.directMessage && context.operation.kind === "direct-message")) throw new Error("该账号正在执行笔记操作，请稍后再采集");
-  const kind = ["notes", "author", "comments"].includes(task?.kind) ? task.kind : "notes";
-  const target = normalizeCaptureTarget(task?.target, kind === "comments" ? 500 : 100);
-  const navigationUrl = platformNavigationUrl(task?.url, context.platform);
-  if (!navigationUrl) throw new Error("链接平台与当前账号不匹配，或链接包含不安全的协议、端口或凭据");
-  const url = context.platform === "douyin" ? douyinVideoUrl(navigationUrl) : navigationUrl;
-  if (context.platform === "douyin" && (kind !== "comments" || !url)) throw new Error("抖音账号仅支持完整公开视频链接的评论采集");
-  stopAutoScroll(context);
-  const runId = randomUUID();
-  const state = { ...makeCaptureState(), active: true, runId, kind, target, targetUrl: url, noteId: context.platform === "douyin" ? douyinVideoId(url) : noteIdFromUrl(url), pendingStartRunId: runId };
-  if (internal.directMessage) Object.assign(state, { purpose: "direct-message", dmRows: new Map(), dmAuthorId: "", dmAuthorConflict: false });
-  context.capture = state;
-  sendStatus(context, "loading", `正在打开真实${context.platform === "douyin" ? "抖音视频" : "小红书"}页面…`, { collected: 0, target });
-  let listening = false;
-  try {
-    await attachNetworkCapture(context);
-    listening = true;
-    if (!isActiveCaptureRun(context.capture, runId) || context.disposed) throw new Error("该采集任务已取消或被新任务替换");
-    state.navigationStarted = true;
-    await context.view.webContents.loadURL(url);
-    if (state.error) throw new Error(state.error);
-    if (context.capture !== state || context.disposed) throw new Error("该采集任务已取消或被新任务替换");
-  } catch (error) {
-    const replaced = context.capture !== state || context.disposed || !state.active && !state.error;
-    const message = state.error || (replaced ? "该采集任务已取消或被新任务替换" : /ERR_TOO_MANY_REDIRECTS/.test(error?.code || "")
-      ? "平台页面反复重定向，采集已停止；请在左侧检查登录或验证状态后重试"
-      : /^ERR_[A-Z_]+$/.test(error?.code || "")
-        ? `页面加载失败（${error.code}），采集已停止；请检查网络或左侧页面后重试`
-        : listening ? "页面加载失败，采集已停止；请检查左侧页面后重试"
-          : "网络监听启动失败，采集未开始；请重启软件后重试");
-    if (isActiveCaptureRun(context.capture, runId)) stopAutoScroll(context, message, "error");
-    throw new Error(message);
-  }
-  return { ok: true, accountId: context.id, runId, kind, target, active: state.active };
-}
-
-function publishCapturePayload(context, payload, runId) {
-  const state = context.capture;
-  if (!isActiveCaptureRun(state, runId)) return 0;
-  if (context.platform === "xhs" && state.targetUrl && !isXhsCapturePage(context.view.webContents.getURL(), state)) return 0;
-  const commentsMode = state.kind === "comments";
-  if (context.platform === "douyin") {
-    if (!isDouyinCapturePage(context.view.webContents.getURL(), state.noteId)) return 0;
-    payload = {
-      ...payload,
-      notes: (payload.notes || []).filter((row) => row.platform === "douyin" && row.id === state.noteId),
-      comments: (payload.comments || []).filter((row) => row.platform === "douyin" && row.noteId === state.noteId),
-    };
-    if (payload.notes.length) sendToRenderer("collector:capture", { ...payload, comments: [] });
-  }
-  if (context.platform === "xhs" && commentsMode && state.noteId) {
-    payload = { ...payload, comments: payload.comments.filter((row) => row.noteId === state.noteId) };
-  }
-  const seenKeys = commentsMode ? state.seenComments : state.seen;
-  const selected = selectUniqueRowsWithinTarget({
-    rows: commentsMode ? payload.comments : payload.notes,
-    seenKeys,
-    target: state.target,
-    keyOf: commentsMode ? (row) => commentIdentity(row, state.noteId) : (row) => row?.id,
-  });
-  for (const key of selected.keys) seenKeys.add(key);
-  const publishedRows = commentsMode ? selectCommentMetricUpdates({
-    rows: payload.comments, seenKeys, metrics: state.commentMetrics,
-    keyOf: (row) => commentIdentity(row, state.noteId),
-  }) : selected.rows;
-  if (!publishedRows.length) return 0;
-  if (commentsMode) {
-    for (const row of selected.rows) {
-      if (row?.id) state.seen.add(row.id);
-    }
-  }
-
-  const boundedPayload = {
-    ...payload,
-    notes: commentsMode ? [] : selected.rows,
-    comments: commentsMode ? publishedRows : [],
-  };
-  sendToRenderer("collector:capture", boundedPayload);
-  sendStatus(context, "collecting", `已采集 ${selected.collected} / ${selected.target}`, {
-    collected: selected.collected,
-    target: selected.target,
-  });
-  if (selected.reachedTarget) stopAutoScroll(context, `已达到目标，共采集 ${selected.collected} 条`);
-  return selected.rows.length;
-}
-
-async function readResponseBody(context, requestId, meta) {
-  try {
-    if (context.disposed || context.view.webContents.isDestroyed() || !isActiveCaptureRun(context.capture, meta?.runId)) return;
-    const result = await context.view.webContents.debugger.sendCommand("Network.getResponseBody", { requestId });
-    if (!isActiveCaptureRun(context.capture, meta?.runId)) return;
-    const body = result.base64Encoded ? Buffer.from(result.body, "base64").toString("utf8") : result.body;
-    if (!body || Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) return;
-    const json = JSON.parse(body);
-    if (context.platform === "xhs" && json?.success === false) {
-      stopAutoScroll(context, "小红书拒绝了本次数据请求，采集已停止；请在左侧检查登录、验证或访问限制", "error");
-      return;
-    }
-    if (context.capture.purpose === "direct-message") {
-      ingestDirectMessageRows(context, extractMainComments(meta.url, json, context.capture.noteId), meta.runId);
-      return;
-    }
-    const normalized = context.platform === "douyin"
-      ? normalizeDouyinCapture(meta.url, json, meta.noteId, context.capture.seen)
-      : normalizeCapture(meta.url, json);
-    if (normalized.blocked) { stopAutoScroll(context, normalized.blocked, "error"); return; }
-    if (meta.noteId && normalized.comments.length) {
-      normalized.comments = normalized.comments.map((comment) => comment.noteId ? comment : { ...comment, noteId: meta.noteId });
-    }
-    normalized.notes = normalized.notes.map((note) => ({ ...note, accountId: context.id }));
-    normalized.comments = normalized.comments.map((comment) => ({ ...comment, accountId: context.id }));
-    if (!normalized.notes.length && !normalized.comments.length) return;
-    const payload = {
-      ...normalized,
-      accountId: context.id,
-      platform: context.platform,
-      runId: meta.runId,
-      kind: meta.kind,
-      url: context.platform === "douyin" ? `https://www.douyin.com/video/${meta.noteId}` : meta.url,
-      pageUrl: context.platform === "douyin" ? `https://www.douyin.com/video/${meta.noteId}` : meta.pageUrl,
-      capturedAt: Date.now(),
-      source: "network-response",
-    };
-    publishCapturePayload(context, payload, meta.runId);
-  } catch {
-    // Cached or redirected responses can lose their body before it is read.
-  }
-}
-
-async function harvestVisibleComments(context, runId) {
-  if (context.platform === "douyin") return 0;
-  const state = context.capture;
-  if (!state.active || state.runId !== runId || state.kind !== "comments" || context.disposed || context.view.webContents.isDestroyed()) return 0;
-  const pageUrl = context.view.webContents.getURL();
-  if (state.targetUrl && !isXhsCapturePage(pageUrl, state)) return 0;
-  if (state.purpose === "direct-message") {
-    const result = await context.view.webContents.executeJavaScript(dmPage.collectPageScript());
-    if (!isActiveCaptureRun(state, runId) || result?.noteId !== state.noteId) return 0;
-    if (result.blocked) { stopAutoScroll(context, result.blocked, "error"); return 0; }
-    if (result.authorId) {
-      if (state.dmAuthorId && state.dmAuthorId !== result.authorId) state.dmAuthorConflict = true;
-      state.dmAuthorId = result.authorId;
-    }
-    return ingestDirectMessageRows(context, result.rows, runId);
-  }
-  const rawComments = await context.view.webContents.executeJavaScript(COMMENT_DOM_CAPTURE_SCRIPT);
-  const comments = normalizeDomComments(pageUrl, rawComments)
-    .map((comment) => ({ ...(comment.noteId ? comment : { ...comment, noteId: state.noteId }), accountId: context.id }))
-    .filter((comment) => {
-      const fingerprint = [commentIdentity(comment, state.noteId), comment.time, comment.region, comment.likes, comment.replyCount].join("\u0000");
-      if (state.domCommentFingerprints.has(fingerprint)) return false;
-      state.domCommentFingerprints.add(fingerprint);
-      return true;
-    });
-  if (!comments.length) return 0;
-  const payload = { notes: [], comments, accountId: context.id, runId, kind: state.kind, url: pageUrl, pageUrl, capturedAt: Date.now(), source: "rendered-page" };
-  return publishCapturePayload(context, payload, runId);
-}
-
-function ingestDirectMessageRows(context, rows, runId) {
-  const state = context.capture;
-  if (!isActiveCaptureRun(state, runId) || state.purpose !== "direct-message") return 0;
-  const before = state.dmRows.size;
-  for (const row of rows || []) {
-    if (state.dmRows.size >= state.target) break;
-    const key = `${row.userId}\0${row.content}`;
-    if (!state.dmRows.has(key)) state.dmRows.set(key, row);
-    state.seenComments.add(key);
-  }
-  sendStatus(context, "collecting", `已采集 ${state.dmRows.size} / ${state.target} 条主评论`, { collected: state.dmRows.size, target: state.target });
-  // The author must be verified from the note header before ending at the limit.
-  if (state.dmRows.size >= state.target && state.dmAuthorId) stopAutoScroll(context, "已达到 500 条主评论上限");
-  return state.dmRows.size - before;
-}
-
-async function attachNetworkCapture(context) {
-  if (context.disposed || context.attachPromise) return context.attachPromise;
-  const contents = context.view.webContents;
-  context.requestRuns ||= new Map();
-  context.attachPromise = (async () => {
-  if (!contents.debugger.isAttached()) contents.debugger.attach("1.3");
-  await contents.debugger.sendCommand("Network.enable", { maxTotalBufferSize: 50 * 1024 * 1024, maxResourceBufferSize: MAX_BODY_BYTES });
-  if (!context.debuggerMessageListener) {
-    context.debuggerMessageListener = (_event, method, params) => {
-    if (method === "Network.requestWillBeSent") {
-      const state = context.capture;
-      const relevant = state.active && state.navigationStarted && state.runId && (context.platform === "douyin"
-        ? isDouyinCapturePage(contents.getURL(), state.noteId) && douyinResponseScope(params.request?.url, state.noteId, state.seen)
-        : isXhsCapturePage(contents.getURL(), state) && xhsResponseScope(params.request?.url, state, state.seen));
-      if (relevant) context.requestRuns.set(params.requestId, { runId: state.runId });
-    }
-    if (method === "Network.responseReceived") {
-      const state = context.capture;
-      if (!state.active || !state.runId || context.requestRuns.get(params.requestId)?.runId !== state.runId) return;
-      if (context.platform === "douyin") {
-        if (!douyinResponseScope(params.response?.url, state.noteId, state.seen)
-          || !isDouyinCapturePage(contents.getURL(), state.noteId)) return;
-        if ([401, 403, 429].includes(params.response?.status)) {
-          stopAutoScroll(context, "抖音限制了当前访问，请在左侧检查登录或验证后稍后重试");
-          return;
-        }
-      } else {
-        if (!isCollectableApi(params.response?.url) || !xhsResponseScope(params.response?.url, state, state.seen)
-          || state.targetUrl && !isXhsCapturePage(contents.getURL(), state)) return;
-        if ([401, 403, 429].includes(params.response?.status)) {
-          stopAutoScroll(context, "小红书限制了本次数据请求，采集已停止；请在左侧检查登录、验证或访问限制", "error");
-          return;
-        }
-      }
-      context.pendingResponses.set(params.requestId, {
-        url: params.response.url,
-        mimeType: params.response.mimeType || "",
-        pageUrl: contents.getURL(),
-        runId: state.runId,
-        kind: state.kind,
-        noteId: state.noteId,
-      });
-    }
-    if (method === "Network.loadingFinished") {
-      context.requestRuns.delete(params.requestId);
-      const meta = context.pendingResponses.get(params.requestId);
-      if (!meta) return;
-      context.pendingResponses.delete(params.requestId);
-      readResponseBody(context, params.requestId, meta);
-    }
-    if (method === "Network.loadingFailed") {
-      context.requestRuns.delete(params.requestId);
-      context.pendingResponses.delete(params.requestId);
-    }
-    };
-    contents.debugger.on("message", context.debuggerMessageListener);
-  }
-  })().finally(() => { context.attachPromise = null; });
-  return context.attachPromise;
-}
-
-function scheduleDebuggerRecovery(context) {
-  if (context.disposed || context.debuggerRecoveryTimer) return;
-  context.debuggerRecoveryTimer = setTimeout(() => {
-    context.debuggerRecoveryTimer = undefined;
-    attachNetworkCapture(context).catch((error) => sendStatus(context, "error", `网络监听恢复失败：${error.message}`));
-  }, 1000);
-}
-
 function openSafeExternal(rawUrl) {
   try {
     const url = new URL(rawUrl);
@@ -801,7 +277,8 @@ function wireBrowserEvents(context) {
     const url = event.url ?? legacyUrl ?? contents.getURL();
     if (context.platform === "douyin" && context.capture.active && context.capture.navigationStarted && !isDouyinCapturePage(url, context.capture.noteId))
       stopAutoScroll(context, "已离开目标视频，评论采集已停止");
-    if (context.platform === "xhs" && context.capture.active && context.capture.navigationStarted && context.capture.targetUrl && !isXhsCapturePage(url, context.capture)) {
+    if (context.platform === "xhs" && context.capture.active && context.capture.navigationStarted && !context.capture.searchNavigation
+      && context.capture.targetUrl && !isXhsCapturePage(url, context.capture) && !isXhsCapturePage(contents.getURL(), context.capture)) {
       const starting = Boolean(context.capture.pendingStartRunId);
       stopAutoScroll(context, starting
         ? "未进入指定的采集页面，任务已停止；请在左侧确认登录、验证或访问限制后重试"
@@ -814,7 +291,7 @@ function wireBrowserEvents(context) {
   contents.on("did-finish-load", () => {
     publishNavigation();
     const runId = context.capture.pendingStartRunId;
-    if (runId && context.capture.active && context.capture.navigationStarted && context.capture.runId === runId) {
+    if (runId && !context.capture.searchNavigation && context.capture.active && context.capture.navigationStarted && context.capture.runId === runId) {
       context.capture.pendingStartRunId = "";
       if (context.capture.startTimer) clearTimeout(context.capture.startTimer);
       context.capture.startTimer = setTimeout(() => startAutoScroll(context, runId), 700);
@@ -969,6 +446,7 @@ function createAccountContext(metadata, initialUrl = platformHome(metadata.platf
     recovering: false,
     crashed: false,
   };
+  if (platform === 'xhs') context.covers = new NoteCovers(context);
   accountContexts.set(context.id, context);
 
   mainWindow.contentView.addChildView(view);
@@ -998,8 +476,11 @@ function createAccountContext(metadata, initialUrl = platformHome(metadata.platf
 
 async function disposeAccountContext(context, { clearData = false } = {}) {
   if (!context || context.disposed) return;
+  noteClones?.cancel(context.id);
+  operationQueue.stop(context.id);
   directMessages?.stop(context.id);
   context.disposed = true;
+  context.capture.searchNavigation?.abort();
   try { await creators?.dispose(context.id); }
   catch { /* Account teardown must continue if an in-flight discovery fails. */ }
   if (context.capture.scrollTimer) clearInterval(context.capture.scrollTimer);
@@ -1026,6 +507,7 @@ async function disposeAccountContext(context, { clearData = false } = {}) {
     await Promise.allSettled([
       context.session.clearData(),
       context.session.clearAuthCache(),
+      context.covers?.clear(),
     ]);
     await context.session.closeAllConnections().catch(() => {});
   }
@@ -1103,7 +585,7 @@ function requireAiService() {
 }
 
 function assertIdleForUpdate() {
-  if (aiService?.jobs.size || [...accountContexts.values()].some((context) => context.capture.active || context.capture.pendingStartRunId || context.operation.active || context.foregroundOperation?.active)) {
+  if (testingImage || noteClones?.jobs.size || aiService?.jobs.size || [...accountContexts.values()].some((context) => context.capture.active || context.capture.pendingStartRunId || context.operation.active || context.foregroundOperation?.active)) {
     throw new Error("请先停止采集、自动化任务和 AI 分析，再安装更新。");
   }
 }
@@ -1115,7 +597,7 @@ async function createWindow() {
     height: 860,
     minWidth: 980,
     minHeight: 620,
-    backgroundColor: "#fff6e9",
+    backgroundColor: "#f5f8fc",
     icon: APP_ICON_PATH,
     title: "小红书多账号采集工作台",
     autoHideMenuBar: true,
@@ -1162,6 +644,11 @@ async function createWindow() {
       safeStorage, fetchImpl: (url, options) => net.fetch(url, options),
     });
   }
+  noteClones ??= new NoteCloneService({
+    store: new CloneStore(path.join(app.getPath('userData'), 'clone-drafts')),
+    llm: aiService, image: imageModelService, readDetail,
+    onProgress: state => sendToRenderer('note-clone:progress', state),
+  });
   if (!appUpdates) {
     const signedMac = app.isPackaged && process.platform === "darwin" && require("node:child_process").spawnSync(
       "/usr/bin/codesign", ["--verify", "--strict", "-R=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists", path.resolve(path.dirname(process.execPath), "../..")], { timeout: 5000 }
@@ -1273,8 +760,10 @@ ipcMain.handle("accounts:rename", async (event, payload) => {
 ipcMain.handle("accounts:remove", async (event, payload) => {
   assertMainRenderer(event);
   const context = requireContext(payload?.accountId);
+  if (noteClones?.jobs.has(context.id)) throw new Error('请先停止该账号的复刻任务');
   const removed = await accountRegistry.remove(context.id);
   await disposeAccountContext(context, { clearData: payload?.clearData !== false });
+  if (payload.clearData !== false) await noteClones?.store.removeAccount(context.id);
   activeAccountId = accountRegistry.activeAccountId;
   await activateAccount(activeAccountId, false);
   return { ok: true, removedAccountId: removed.id, accounts: listPublicAccounts(), activeAccountId };
@@ -1313,6 +802,19 @@ for (const [channel, method] of [["get-settings", "getSettings"], ["save-setting
     return imageModelService.saveSettings({ baseUrl, model, apiKey });
   });
 }
+ipcMain.handle('image-model:test-connection', async event => {
+  assertMainRenderer(event);
+  if (testingImage) throw new Error('生图测试正在进行中');
+  testingImage = true;
+  const started = Date.now();
+  try {
+    const edit = await imageModelService.cloneProvider();
+    const sample = await require('node:fs/promises').readFile(path.join(PROJECT_ROOT, 'dist/assets/app-icon-128.png'));
+    const { signal } = new AbortController();
+    await noteClones.withImageSlot(signal, () => edit(sample, '将参考图重新设计为浅蓝色几何图标，白色背景，不添加文字。', signal));
+    return { wireApi: 'images/edits', latencyMs: Date.now() - started };
+  } finally { testingImage = false; }
+});
 ipcMain.handle("ai:analyze", (event, payload) => {
   assertMainRenderer(event);
   const sender = event.sender;
@@ -1388,19 +890,33 @@ ipcMain.handle("browser:operate-note", async (event, payload) => {
   assertMainRenderer(event);
   return operateNote(requireContext(payload?.accountId), payload?.task);
 });
-ipcMain.handle("note-clone:detail", async (event, payload) => {
-  assertMainRenderer(event);
-  const context = requireContext(payload?.accountId);
-  if (context.platform !== "xhs" || context.id !== activeAccountId) throw new Error("请选择对应的小红书账号");
-  return withForegroundNavigation(context, () => readNoteDetail(context, payload.note, findLiveNoteUrl));
+const operationQueue = new OperationQueue({
+  operate: operateNote,
+  publish: context => { publishAccountStatus(context); publishAccountsChanged(); },
+  onProgress: snapshot => sendToRenderer('operations:progress', snapshot),
 });
-ipcMain.handle("note-clone:export", async (event, payload) => {
+for (const action of ['start', 'stop', 'state']) {
+  ipcMain.handle(`operations:${action}`, (event, payload) => {
+    assertMainRenderer(event);
+    const context = requireContext(payload?.accountId);
+    if (action === 'state') return operationQueue.snapshot(context.id);
+    if (action === 'stop') return operationQueue.stop(context.id);
+    if (context.id !== activeAccountId) throw new Error('请选择对应账号');
+    return operationQueue.start(context, payload.config);
+  });
+}
+const isActiveContext = context => context.id === activeAccountId;
+ipcMain.handle('note-covers:get', async (event, payload) => {
   assertMainRenderer(event);
   const context = requireContext(payload?.accountId);
-  if (context.platform !== "xhs" || context.id !== activeAccountId) throw new Error("请选择对应的小红书账号");
-  const result = await dialog.showOpenDialog(mainWindow, { title: "选择图文草稿的导出位置", properties: ["openDirectory", "createDirectory"] });
-  if (result.canceled || !result.filePaths.length) return null;
-  return exportDraft(result.filePaths[0], payload.draft);
+  if (!isActiveContext(context) || !context.covers) return null;
+  const result = await context.covers.get(payload);
+  return isActiveContext(context) && !context.disposed ? result : null;
+});
+const readDetail = createDetailReader({ withForegroundNavigation, findLiveNoteUrl, isActive: isActiveContext });
+registerCloneIpc({
+  ipcMain, assertMainRenderer, requireContext, isActive: isActiveContext, getService: () => noteClones,
+  chooseFolder: () => dialog.showOpenDialog(mainWindow, { title: '选择图文草稿的导出位置', properties: ['openDirectory', 'createDirectory'] }),
 });
 for (const [action, handler] of [
   ["collect", (payload) => directMessages.collect(payload.accountId, payload.notes)],

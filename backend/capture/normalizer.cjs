@@ -93,6 +93,31 @@ function noteLinkFromNode(node, card, sourceUrl, id) {
   return link.href;
 }
 
+function photoSources(photo) {
+  const variants = photo?.info_list || photo?.infoList || photo?.url_list || photo?.urlList;
+  return [photo, photo?.url_default, photo?.urlDefault, photo?.url, photo?.url_pre, photo?.urlPre,
+    ...(Array.isArray(variants) ? variants.slice(0, 8).map(item => item?.url || item) : [])]
+    .map(imageUrl).filter(Boolean);
+}
+
+function noteMedia(card, user) {
+  const list = card.image_list || card.imageList;
+  const photos = (Array.isArray(list) && list.length ? list : [card.cover]).slice(0, 18);
+  const images = [...new Set(photos.map(photo => photoSources(photo)[0]).filter(Boolean))];
+  const [coverUrl, ...alternates] = new Set([...photoSources(card.cover), ...photoSources(photos[0])]);
+  const coverWidth = Number(card.cover?.width || photos[0]?.width);
+  const coverHeight = Number(card.cover?.height || photos[0]?.height);
+  const avatarUrl = [user.avatar, user.avatar_url, user.avatarUrl, user.image, user.images].flatMap(photoSources)[0];
+  const coverAlternates = alternates.filter(url => url !== images[0]).slice(0, 3);
+  return {
+    ...(coverUrl ? { coverUrl } : {}),
+    ...(coverAlternates.length ? { coverAlternates } : {}),
+    ...(coverWidth > 0 && coverWidth <= 65535 && coverHeight > 0 && coverHeight <= 65535 ? { coverWidth, coverHeight } : {}),
+    ...(avatarUrl ? { avatarUrl } : {}),
+    ...(images.length ? { images } : {}),
+  };
+}
+
 function noteFromNode(node, sourceUrl) {
   const card = node.note_card || node.noteCard || node.note || node;
   if (!card || typeof card !== "object") return null;
@@ -105,19 +130,11 @@ function noteFromNode(node, sourceUrl) {
   const source = noteSource(sourceUrl);
   const body = typeof card.desc === 'string' ? card.desc.trim().slice(0, 12000) : '';
   const tags = card.tag_list || card.tagList;
-  const list = card.image_list || card.imageList;
-  const photos = (Array.isArray(list) && list.length ? list : [card.cover]).slice(0, 18);
-  const images = [...new Set(photos.map(photo => imageUrl(photo?.url_default || photo?.urlDefault || photo?.url || photo?.url_pre || photo?.urlPre)).filter(Boolean))];
-  const cover = card.cover || photos[0];
-  const info = cover?.info_list || cover?.infoList;
-  const coverUrl = [cover?.url_pre, cover?.urlPre, cover?.url_default, cover?.urlDefault, cover?.url, typeof cover === 'string' ? cover : '',
-    ...(Array.isArray(info) ? info.slice(0, 8).map(item => item?.url) : [])].filter(Boolean).map(imageUrl).find(Boolean);
   return {
     id,
-    ...(coverUrl ? { coverUrl } : {}),
+    ...noteMedia(card, user),
     ...(body ? { body } : {}),
     ...(Array.isArray(tags) && tags.length ? { tags: tags.slice(0, 50).filter(tag => typeof tag?.name === 'string').map(tag => `#${tag.name}`).join(' ').slice(0, 1000) } : {}),
-    ...(images.length ? { images } : {}),
     author: asText(user.nickname || user.nick_name || user.name || user.red_id || "未知作者"),
     authorId: maskPublicId(user.user_id || user.userId || user.id || user.red_id),
     title,
@@ -183,16 +200,16 @@ function normalizeDomComments(sourceUrl, rows) {
 }
 
 function normalizeCapture(sourceUrl, json) {
-  const notes = [];
+  const notes = new Map();
   const comments = [];
   walk(json, (node) => {
     const note = noteFromNode(node, sourceUrl);
-    if (note) notes.push(note);
+    if (note) notes.set(note.id, { ...notes.get(note.id), ...note });
     const comment = commentFromNode(node, sourceUrl);
     if (comment) comments.push(comment);
   });
   return {
-    notes: Array.from(new Map(notes.map((row) => [row.id, row])).values()),
+    notes: Array.from(notes.values()),
     comments: Array.from(new Map(comments.map((row) => [row.id, row])).values()),
   };
 }

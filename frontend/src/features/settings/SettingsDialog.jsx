@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { IconAlertCircle, IconCircleCheck, IconLoader2, IconRefresh, IconSearch, IconSettings, IconShieldLock, IconTestPipe, IconTrash, IconX } from "@tabler/icons-react";
-import "../analytics/analytics.css";
 import "./settings.css";
 import { AppUpdatesSettings } from "./AppUpdates.jsx";
 const formatNumber = (value) => new Intl.NumberFormat("zh-CN").format(Number(value));
@@ -300,7 +299,7 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
           )}
           <div className="ai-privacy-note">
             <IconShieldLock size={19} stroke={1.6} />
-            {image ? <p><strong>仅配置，不生成</strong>保存设置不会上传参考图或调用生图模型。「获取模型列表」只读取服务商的模型目录，不代表模型已经通过图像生成验证。</p> : <p><strong>发送范围与作用边界</strong>运行分析时会向所配置服务商发送笔记标题和评论正文。账号 ID、用户 ID、昵称、原始链接和本地 evidenceRef 不会发送；{draft.wireApi === "responses" ? "Responses API 请求固定携带 store = false。" : "Chat Completions 没有统一的关闭存储参数，服务端留存策略以中转站为准。"}AI 结果只进入辅助洞察区，不会回写基础统计与图表。</p>}
+            {image ? <p><strong>参考图编辑 · Images Edits</strong>保存设置不调用模型。每张图单独发送原图和配图要求，所有账号合计最多同时生成 3 张。请选用支持参考图并返回 b64_json 的模型。</p> : <p><strong>发送范围</strong>复刻时发送笔记标题、正文与话题。运行分析时发送笔记标题和评论正文。不会附带账号 ID、昵称或原始链接。{draft.wireApi === "responses" ? "Responses API 请求使用 store = false。" : "服务端留存策略以中转站为准。"}</p>}
           </div>
           {settings?.encryptionAvailable === false && <div className="ai-settings-warning"><IconAlertCircle size={15} />当前系统无法使用安全密钥存储，桌面端不会明文保存 API Key。</div>}
         </fieldset>
@@ -311,7 +310,9 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
         </div>}
         {tab !== 'general' && <footer>
           <span>{dirty ? "有尚未保存的修改" : configured ? "配置已保存" : "等待完整配置"}</span>
-          {!image && <button className="button" type="button" onClick={() => onTest(dirty)} disabled={!available || loadFailed || loading || modalBusy || !canTestDraft} title={dirty ? "保存当前修改后测试连接" : "测试已保存的配置"}>
+          {image ? <button className="button" type="button" disabled={!canTestDraft || loadFailed || modalBusy || !available || loading} onClick={() => {
+            if (window.confirm('将发送内置图标，调用一次参考图生图接口，服务商可能收费。继续吗？')) onTest(dirty);
+          }}>{busy === 'test' ? '生图测试中…' : dirty ? '保存并测试生图' : '测试生图'}</button> : <button className="button" type="button" onClick={() => onTest(dirty)} disabled={!available || loadFailed || loading || modalBusy || !canTestDraft} title={dirty ? "保存当前修改后测试连接" : "测试已保存的配置"}>
             {busy === "test" ? <IconLoader2 className="spin" size={15} /> : <IconTestPipe size={15} />}{busy === "test" ? "正在测试" : dirty ? "保存并测试" : "测试连接"}
           </button>}
           <button className="button primary" type="button" onClick={onSave} disabled={!available || loadFailed || loading || modalBusy || !draft.baseUrl.trim() || (!image && !draft.model.trim())}>
@@ -438,7 +439,7 @@ function useModelSettings(aiApi, onSaved) {
         setAiSettingsResult(`${requestedProtocol} 转发失败，但 ${workingProtocol} 已实测连接成功。协议已切换，请保存设置。`);
         return;
       }
-      const protocol = result?.wireApi === "responses" ? "Responses API" : "Chat Completions";
+      const protocol = result?.wireApi === 'images/edits' ? '参考图编辑，已生成测试图' : result?.wireApi === "responses" ? "Responses API" : "Chat Completions";
       setAiSettingsResult(`连接成功，当前使用 ${protocol}${Number.isFinite(Number(result?.latencyMs)) ? `，耗时 ${formatNumber(result.latencyMs)} 毫秒` : ""}。`);
     } catch (error) {
       setAiSettingsError(`${savedBeforeTest ? "设置已保存，但连接测试未通过：" : ""}${aiErrorMessage(error, "连接测试失败")}`);

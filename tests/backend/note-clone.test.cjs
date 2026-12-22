@@ -25,6 +25,13 @@ test('only the selected note and safe platform images qualify', async () => {
   assert.equal(imageUrl('https://foo:pwd@sns.xhscdn.com/a'), '');
   await assert.rejects(readNoteDetail({ view: {}, capture: { active: true } }, { id }, null), /任务进行中/);
 });
+test('generation without a prepared source cannot navigate away from another note', async () => {
+  const context = { capture: {}, operation: {}, view: { webContents: {
+    getURL: () => link.replace(id, 'b'.repeat(24)),
+    loadURL: () => assert.fail('generation must not navigate'),
+  } } };
+  await assert.rejects(readNoteDetail(context, { id, link }, () => assert.fail('no lookup'), { navigate: false }), /补读详情/);
+});
 test('export preserves order and discloses missing images; no tokens in source file', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'note-export-test-'));
   try {

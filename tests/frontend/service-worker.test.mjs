@@ -38,10 +38,11 @@ await deliver("https://www.xiaohongshu.com/api/sns/web/v1/search/notes", {
       xsec_token: "token-public=",
       note_card: {
         display_title: "公开笔记标题",
-        cover: { url_pre: 'https://fixture.xhscdn.com/cover.jpg' },
+        cover: { width: 1200, height: 900, url_pre: 'https://fixture.xhscdn.com/cover.jpg' },
+        image_list: [{ info_list: [{ url: 'https://outside.example/ignored' }, { url: '//fixture.xhscdn.com/first.jpg' }] }],
         type: "video",
         time: "2026-08-03 10:30",
-        user: { nickname: "示例作者", user_id: "123456789012" },
+        user: { nickname: "示例作者", user_id: "123456789012", avatar: 'http://fixture.xhscdn.com/avatar.jpg' },
         interact_info: { liked_count: "1.2万" },
       },
     }, {
@@ -72,6 +73,9 @@ assert.equal(state.collectorNotes.length, 2);
 assert.equal(state.collectorNotes[0].likes, 12000);
 assert.equal(state.collectorNotes[0].type, "视频");
 assert.equal(state.collectorNotes[0].coverUrl, 'https://fixture.xhscdn.com/cover.jpg');
+assert.deepEqual(state.collectorNotes[0].coverAlternates, ['https://fixture.xhscdn.com/first.jpg']);
+assert.deepEqual([state.collectorNotes[0].coverWidth, state.collectorNotes[0].coverHeight], [1200, 900]);
+assert.equal(state.collectorNotes[0].avatarUrl, 'https://fixture.xhscdn.com/avatar.jpg');
 assert.equal(state.collectorNotes[0].authorId, "1234••••012");
 assert.equal(state.collectorNotes[0].time, "2026-08-03 10:30");
 assert.equal(state.collectorNotes[0].link, "https://www.xiaohongshu.com/explore/69abcdef0000000012345678?xsec_token=token-public%3D&xsec_source=pc_search&source=web_search_result_notes");

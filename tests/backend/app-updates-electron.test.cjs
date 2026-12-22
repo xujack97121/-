@@ -50,6 +50,7 @@ async function main() {
         quit: () => { throw new Error("Test must not quit to run an installer"); },
       });
       updater.httpExecutor = new ElectronHttpExecutor(() => {});
+      updater._testOnlyOptions = { platform: 'win32', isUseDifferentialDownload: false };
       updater.disableDifferentialDownload = true;
       updater.disableWebInstaller = true;
       updater.logger = null;

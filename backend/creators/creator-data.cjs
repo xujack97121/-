@@ -1,3 +1,4 @@
+const { isXhsSearchPage } = require("../platform/xhs-search.cjs");
 const XHS_ORIGIN = "https://www.xiaohongshu.com";
 const USER_ID = /^[a-f\d]{24}$/i;
 const MAX_FOLLOWERS = Number.MAX_SAFE_INTEGER;
@@ -85,21 +86,15 @@ function validateSearch(input = {}) {
   return { keyword, minFollowers, maxFollowers, limit };
 }
 
-function searchUrl(keyword) {
+function searchUrl(keyword, usersOnly = false) {
   const url = new URL("/search_result/", XHS_ORIGIN);
   url.searchParams.set("keyword", keyword);
-  url.searchParams.set("type", "0");
+  url.searchParams.set("type", usersOnly ? "51" : "0");
   return url.href;
 }
 
 function isCreatorSearchPage(rawUrl, keyword) {
-  try {
-    const url = new URL(rawUrl);
-    return url.protocol === "https:" && ["xiaohongshu.com", "www.xiaohongshu.com"].includes(url.hostname)
-      && !url.username && !url.password && !url.port && /^\/search_result\/?$/.test(url.pathname)
-      && url.searchParams.getAll("keyword").length === 1 && url.searchParams.get("keyword")?.normalize("NFKC") === keyword
-      && url.searchParams.getAll("type").length <= 1 && [null, "0", "51"].includes(url.searchParams.get("type"));
-  } catch { return false; }
+  return isXhsSearchPage(rawUrl, keyword, true);
 }
 
 function requestKeyword(request) {
@@ -124,6 +119,9 @@ function requestKeyword(request) {
       body = new URLSearchParams(request.postData);
     }
     if (!body || typeof body !== "object" || Array.isArray(body) || !add(body)) return "";
+    for (const nested of [body.search_user_request, body.searchUserRequest]) {
+      if (nested !== undefined && (!nested || typeof nested !== "object" || Array.isArray(nested) || !add(nested))) return "";
+    }
   } else if (request.hasPostData) return "";
   return values.length && values.every((value) => value === values[0]) ? values[0] : "";
 }
@@ -208,28 +206,6 @@ function extractSearchCandidates(json, sourceUrl) {
   } catch { return []; }
 }
 
-function normalizeProfileEvidence(value, expectedId) {
-  if (!value || value.pageMatches !== true || value.profileReady !== true || value.userId !== expectedId) return null;
-  const creator = normalizeCreator(value.creator);
-  if (!creator || creator.userId !== expectedId) return null;
-  const notes = new Map();
-  if (value.authoredConfirmed === true) {
-    for (const raw of (Array.isArray(value.notes) ? value.notes : []).slice(0, 30)) {
-      const id = text(raw?.id, 100).toLowerCase();
-      if (!validUserId(id) || raw.authorId !== expectedId || raw.source !== "profile" || raw.pinned === true) continue;
-      const title = text(raw.title, 300);
-      const description = text(raw.description || raw.content, 600);
-      if (!title && !description) continue;
-      notes.set(id, {
-        id, title, description, authorId: expectedId, source: "profile",
-        tags: (Array.isArray(raw.tags) ? raw.tags : []).map((tag) => text(tag, 60)).filter(Boolean).slice(0, 15),
-      });
-      if (notes.size >= 8) break;
-    }
-  }
-  return { creator, notes: [...notes.values()], authoredConfirmed: value.authoredConfirmed === true };
-}
-
 function mergeCreator(previous, incoming) {
   if (!previous) return incoming;
   const merged = { ...previous };
@@ -251,5 +227,5 @@ function matchesFollowers(creator, settings) {
 module.exports = {
   validUserId, publicProfileUrl, profileId, validateCreator, avatarUrl, parseFollowers, validateSearch,
   searchUrl, isCreatorSearchPage, isCreatorSearchRequest, normalizeCreator, extractCreators, mergeCreator, matchesFollowers,
-  extractNoteAuthors, extractSearchCandidates, normalizeProfileEvidence,
+  extractNoteAuthors, extractSearchCandidates,
 };

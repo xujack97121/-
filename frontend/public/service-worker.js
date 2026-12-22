@@ -86,6 +86,14 @@ function noteLinkFromNode(node, card, sourceUrl, id) {
   return link.href;
 }
 
+function photoSources(photo) {
+  const variants = photo?.info_list || photo?.infoList || photo?.url_list || photo?.urlList;
+  return [photo, photo?.url_default, photo?.urlDefault, photo?.url, photo?.url_pre, photo?.urlPre,
+    ...(Array.isArray(variants) ? variants.slice(0, 8).map(item => item?.url || item) : [])]
+    .filter(value => typeof value === 'string' && value.length <= 4096 && /^(?:https?:)?\/\/[\w.-]+\.xhscdn\.com\//i.test(value))
+    .map(value => value.replace(/^(?:https?:)?\/\//i, 'https://'));
+}
+
 function noteFromNode(node, sourceUrl) {
   const card = node.note_card || node.noteCard || node.note || node;
   if (!card || typeof card !== "object") return null;
@@ -96,11 +104,17 @@ function noteFromNode(node, sourceUrl) {
   const interaction = card.interact_info || card.interactInfo || card.interaction || {};
   const rawType = asText(card.type || node.model_type || node.modelType).toLowerCase();
   const source = noteSource(sourceUrl);
-  const cover = card.cover || card.image_list?.[0] || card.imageList?.[0];
-  const coverUrl = cover?.url_pre || cover?.urlPre || cover?.url_default || cover?.urlDefault || cover?.url || cover?.info_list?.[0]?.url || cover?.infoList?.[0]?.url || cover;
+  const first = card.image_list?.[0] || card.imageList?.[0];
+  const [coverUrl, ...alternates] = new Set([...photoSources(card.cover), ...photoSources(first)]);
+  const coverWidth = Number(card.cover?.width || first?.width);
+  const coverHeight = Number(card.cover?.height || first?.height);
+  const avatarUrl = [user.avatar, user.avatar_url, user.avatarUrl, user.image, user.images].flatMap(photoSources)[0];
   return {
     id,
-    ...(typeof coverUrl === 'string' && coverUrl.length <= 4096 ? { coverUrl } : {}),
+    ...(coverUrl ? { coverUrl } : {}),
+    ...(alternates.length ? { coverAlternates: alternates.slice(0, 4) } : {}),
+    ...(coverWidth > 0 && coverWidth <= 65535 && coverHeight > 0 && coverHeight <= 65535 ? { coverWidth, coverHeight } : {}),
+    ...(avatarUrl ? { avatarUrl } : {}),
     author: asText(user.nickname || user.nick_name || user.name || user.red_id || "未知作者"),
     authorId: maskPublicId(user.user_id || user.userId || user.id || user.red_id),
     title,

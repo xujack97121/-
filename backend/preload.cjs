@@ -77,6 +77,7 @@ contextBridge.exposeInMainWorld("collectorDesktop", {
   accounts,
   ai,
   imageModel: Object.freeze({
+    testConnection: () => ipcRenderer.invoke('image-model:test-connection'),
     getSettings: () => ipcRenderer.invoke("image-model:get-settings"),
     saveSettings: (settings) => ipcRenderer.invoke("image-model:save-settings", settings),
     listModels: () => ipcRenderer.invoke("image-model:list-models"),
@@ -84,7 +85,24 @@ contextBridge.exposeInMainWorld("collectorDesktop", {
   updates,
   directMessages,
   creators,
+  noteCovers: Object.freeze({
+    get: (accountId, { id, sources, fromDetail }) => ipcRenderer.invoke('note-covers:get', { accountId, id, sources, fromDetail: fromDetail === true }),
+  }),
+  operations: Object.freeze({
+    start: (accountId, config) => ipcRenderer.invoke('operations:start', { accountId, config }),
+    stop: accountId => ipcRenderer.invoke('operations:stop', { accountId }),
+    getState: accountId => ipcRenderer.invoke('operations:state', { accountId }),
+    onProgress: callback => subscribe('operations:progress', callback),
+  }),
   noteClone: Object.freeze({
+    start: (accountId, note) => ipcRenderer.invoke('note-clone:start', { accountId, note }),
+    retry: (accountId, note, target) => ipcRenderer.invoke('note-clone:retry', { accountId, note, target }),
+    regenerate: (accountId, note, target) => ipcRenderer.invoke('note-clone:regenerate', { accountId, note, target }),
+    getState: (accountId, sourceId) => ipcRenderer.invoke('note-clone:state', { accountId, sourceId }),
+    cancel: (accountId, runId) => ipcRenderer.invoke('note-clone:cancel', { accountId, runId }),
+    onProgress: callback => subscribe('note-clone:progress', callback),
+    getAsset: (accountId, sourceId, assetId) => ipcRenderer.invoke('note-clone:asset', { accountId, sourceId, assetId }),
+    remove: (accountId, sourceId) => ipcRenderer.invoke('note-clone:remove', { accountId, sourceId }),
     detail: (accountId, note) => ipcRenderer.invoke("note-clone:detail", { accountId, note }),
     export: (accountId, draft) => ipcRenderer.invoke("note-clone:export", { accountId, draft }),
   }),

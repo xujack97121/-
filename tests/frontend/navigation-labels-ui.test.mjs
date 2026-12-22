@@ -10,7 +10,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(process.env.UI_TEST_URL || "http://127.0.0.1:5173/");
   const nav = page.getByRole("navigation", { name: "采集模块" });
-  const search = () => nav.getByRole("button", { name: "搜索笔记", exact: true }).click();
+  const search = () => nav.getByRole("button", { name: "笔记采集", exact: true }).click();
   const menu = page.locator(".context-menu");
   const openMenu = () => page.locator(".note-gallery").first().locator(".note-preview-card").first().click({ button: "right" });
   await openMenu();

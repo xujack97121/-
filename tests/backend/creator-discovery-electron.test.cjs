@@ -23,7 +23,8 @@ const USER_G = "65a200000000000000000009";
 const USER_H = "65a200000000000000000010";
 const WRONG_USER = "65a200000000000000000099";
 const ORIGIN = "https://www.xiaohongshu.com";
-const API = "/api/sns/web/v1/search/notes";
+const NOTES_API = "/api/sns/web/v1/search/notes";
+const USERS_API = "/api/sns/web/v1/search/usersearch";
 const requests = [];
 const publications = [];
 const workers = [];
@@ -37,9 +38,8 @@ let editorWrites = 0;
 let scrollRequests = 0;
 let releaseSlow;
 let slowRequested = false;
-let profileNavigations = [];
-let releaseProfile;
-let profileRequested = false;
+let releaseImage;
+const profileNavigations = [];
 
 const pause = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(predicate, timeout = 8000) {
@@ -51,12 +51,14 @@ async function waitFor(predicate, timeout = 8000) {
   throw new Error("Timed out in isolated creator fixture");
 }
 
-function card(id, nickname, fans, extra = "") {
+function card(id, nickname, fans) {
+  if (fans) return `<article data-search-user><a class="user-name" href="/user/profile/${id}">${nickname}</a>
+    <div class="fans-count">${fans}粉丝</div><div>3万获赞与收藏</div></article>`;
   return `<article class="note-item" style="min-height:100px;border-bottom:1px solid #ccc">
     <a href="/explore/65b200000000000000000001" class="title">家居好物关键词命中</a>
     <div class="author-wrapper"><a class="user-name" href="/user/profile/${id}">${nickname}</a></div>
     <a class="author-wrapper" href="/user/profile/${id}?xsec_token=dom-token-${id}&xsec_source=pc_search" aria-label="作者主页">头像</a>
-    ${extra}</article>`;
+    </article>`;
 }
 
 function profileNotes(userId, titles) {
@@ -73,55 +75,77 @@ async function response(request) {
   if (url.origin !== ORIGIN) return new Response("", { status: 403 });
   if (url.pathname === "/fixture-submitted") { submissions += 1; return new Response("{}"); }
   if (url.pathname === "/fixture-editor-written") { editorWrites += 1; return new Response("{}"); }
-  if (url.pathname === "/api/sns/web/v1/user_posted") return new Response("{}", { status: 429, headers: { "Content-Type": "application/json" } });
-  if (url.pathname === API) {
+  if (url.pathname === "/slow-image") {
+    await new Promise((resolve) => { releaseImage = resolve; });
+    return new Response("");
+  }
+  if ([NOTES_API, USERS_API].includes(url.pathname)) {
     let body = {};
     if (request.method === "POST") {
       try { body = JSON.parse(await request.text()); } catch { /* Fixture deliberately tests malformed requests. */ }
     }
-    const keyword = url.searchParams.get("keyword") || body.keyword || "";
+    const keyword = url.searchParams.get("keyword") || body.search_user_request?.keyword || body.keyword || "";
+    if (keyword === "limited-api") return new Response("{}", { status: 429, headers: { "Content-Type": "application/json" } });
     if (keyword === "slow-search") {
       slowRequested = true;
       await new Promise((resolve) => { releaseSlow = resolve; });
     }
     if (url.searchParams.get("page") === "2") scrollRequests += 1;
     const users = !keyword || keyword === "穿搭" ? [{ user_id: WRONG_USER, nickname: "错关键词污染用户" }]
-      : url.searchParams.get("page") === "2" ? [{ userId: USER_E, nickname: "翻页家居达人" }]
+      : url.searchParams.get("page") === "2" ? [{ userId: USER_E, nickname: "翻页家居达人", fansCount: 30000 }]
         : [
           { user_id: USER_A, nickname: "API 家居达人", desc: "公开家居内容", xsec_token: "public-api-token", private_phone: "never-export" },
-          { userId: USER_B, nickname: "小粉丝家居作者" },
+          { userId: USER_B, nickname: "小粉丝家居作者", fans_count: 500 },
         ];
+    if (url.pathname === USERS_API) return new Response(JSON.stringify({ success: true, data: { users } }), { headers: { "Content-Type": "application/json" } });
     return new Response(JSON.stringify({ success: true, data: { items: users.map((user, index) => ({
       id: `65b2000000000000000000${String(index + 10).padStart(2, "0")}`, model_type: "note",
-      note_card: { display_title: "家居搜索命中标题，仅供候选不能评分", user },
+      note_card: { display_title: "家居搜索命中标题", user },
     })) } }), { headers: { "Content-Type": "application/json" } });
   }
   let html = "<h1>Fixture home</h1>";
   if (url.pathname === "/fixture-foreground") html = '<main><input id="manual-filter" value="人工浏览保持不变"><div style="height:2400px">人工浏览内容</div></main>';
+  if (url.pathname === "/explore" && url.searchParams.has("relay")) {
+    html = `<main>` + card(WRONG_USER, "推荐页作者", null) + `</main><script>
+      setTimeout(() => {
+        document.querySelector('main').replaceChildren();
+        history.replaceState({}, '', '/search_result?keyword=relay&type=0');
+        fetch('${NOTES_API}?keyword=relay');
+      }, 140);
+    </script>`;
+  }
   if (url.pathname === "/search_result/") {
     const keyword = url.searchParams.get("keyword") || "";
+    if (keyword === "relay") return new Response("", { status: 302, headers: { Location: ORIGIN + "/explore?relay=1" } });
     const slow = keyword === "slow-search";
-    if (keyword === "limited-search") return new Response("<h1>后台公开搜索访问受限</h1>", { status: 429, headers: { "Content-Type": "text/html" } });
-    html = `<main><div data-search-users>
-      ${slow ? "" : card(USER_A, "DOM 家居达人", null)}
-      ${slow ? "" : card(USER_C, "未知粉丝达人", null)}
-      ${slow ? "" : card(USER_D, "仅一篇家居的健身作者", null)}
-      ${slow ? "" : card(USER_F, "家居昵称但非家居行业", null)}
-      ${slow ? "" : card(USER_G, "错误主页身份", null)}
-      ${slow ? "" : card(USER_H, "仅收藏家居内容", null)}
-      <div style="height:1700px"></div>
-      </div></main>
-      <script>
-        fetch('${API}', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ keyword: ${JSON.stringify(keyword)}, page: 1 }) });
-        ${slow ? "" : `fetch('${API}', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ keyword:'穿搭' }) });
-        fetch('${API}', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ page:1 }) });`}
-        let requestedNext = false;
-        addEventListener('scroll', () => {
-          if (requestedNext || ${JSON.stringify(slow)}) return;
-          requestedNext = true;
-          fetch('${API}?keyword=' + encodeURIComponent(${JSON.stringify(keyword)}) + '&page=2');
-        });
-      </script>`;
+    const users = url.searchParams.get("type") === "51";
+    const api = users ? USERS_API : NOTES_API;
+    const query = users ? { search_user_request: { keyword, page: 1 } } : { keyword, page: 1 };
+    if (keyword === "slow-image") html = card(USER_A, "先显示作者", null) + '<img src="/slow-image">';
+    else if (keyword === "blocked-search") html = '<div data-captcha="true" style="height:20px">平台验证</div>';
+    else {
+      if (keyword === "limited-search") return new Response("<h1>后台公开搜索访问受限</h1>", { status: 429, headers: { "Content-Type": "text/html" } });
+      html = `<main><div data-search-users>
+        ${slow ? "" : card(USER_A, "DOM 家居达人", users ? "1.2万" : null)}
+        ${slow ? "" : card(USER_C, "未知粉丝达人", null)}
+        ${slow ? "" : card(USER_D, "家居记录", null)}
+        ${slow ? "" : card(USER_F, "家居布置", null)}
+        ${slow ? "" : card(USER_G, "家居家电", null)}
+        ${slow ? "" : card(USER_H, "家居爱好者", null)}
+        <div style="height:1700px"></div>
+        </div></main>
+        <script>
+          fetch('${api}', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(${JSON.stringify(query)}) });
+          ${slow ? "" : `fetch('${api}', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ keyword:'穿搭' }) });
+          fetch('${api}', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ page:1 }) });`}
+          let requestedNext = false;
+          addEventListener('scroll', () => {
+            if (requestedNext || ${JSON.stringify(slow)}) return;
+            requestedNext = true;
+            fetch('${api}?keyword=' + encodeURIComponent(${JSON.stringify(keyword)}) + '&page=2');
+          });
+        </script>`;
+    }
   }
   if (url.pathname.startsWith("/user/profile/")) {
     const target = url.pathname.split("/").pop();
@@ -132,11 +156,6 @@ async function response(request) {
       destination.searchParams.set("upgraded", "1");
       return new Response("", { status: 302, headers: { Location: destination.href } });
     }
-    if (scenario === "slow-profile") {
-      profileRequested = true;
-      await new Promise((resolve) => { releaseProfile = resolve; });
-    }
-    if (scenario === "http-limited-profile") return new Response("<h1>访问暂受限</h1>", { status: 429, headers: { "Content-Type": "text/html" } });
     const home = [USER_A, USER_B, USER_C, USER_E].includes(target);
     const titles = home ? ["家居收纳与客厅布局", "卧室软装与家居搭配", "家居装修与室内设计"]
       : target === USER_H ? ["家居收纳", "家居软装", "家居装修"] : ["今天买了一个家居摆件", "健身力量训练计划", "增肌运动健身教学"];
@@ -148,7 +167,6 @@ async function response(request) {
       <div class="user-desc">${home ? "专注家居软装、室内设计与收纳分享" : "专注健身增肌训练"}${target === USER_C ? "，目标是1万粉丝" : ""}</div>
       <div class="user-tags"><span class="tag-item">${home ? "家居" : "健身"}</span></div>
       ${fans}<button id="open-chat" aria-label="私信">✉</button></section>
-      ${scenario === "blocked-profile" ? '<div data-captcha="true" style="height:20px">平台验证</div>' : ""}
       <div class="reds-tab-item active">${target === USER_H ? "收藏" : "笔记"}</div>
       <div data-user-posted-feeds>
         ${profileNotes(target, titles)}
@@ -156,7 +174,6 @@ async function response(request) {
         <article class="note-item" data-pinned="true"><a href="/explore/65b200000000000000000099"><span class="title">家居旧置顶不算样本</span></a></article>
       </div>
       <script>
-        ${scenario === "api-limited-profile" ? `fetch('/api/sns/web/v1/user_posted?user_id=${target}');` : ""}
         const expectedId = ${JSON.stringify(target)};
         const scenario = ${JSON.stringify(scenario)};
         document.querySelector('#open-chat').onclick = () => {
@@ -214,7 +231,6 @@ async function main() {
     onProgress: (snapshot) => publications.push(snapshot),
     pollIntervalMs: 25, scrollIntervalMs: 100, initialWaitMs: 800,
     searchTimeoutMs: 4000, navigationTimeoutMs: 8000, conversationTimeoutMs: 500, maxScrolls: 12,
-    profileIntervalMs: 25, profileSettleMs: 60, profileTimeoutMs: 180, verificationTimeoutMs: 8000,
   });
 
   const account = context.id;
@@ -228,8 +244,10 @@ async function main() {
   assert.deepEqual(await contents.executeJavaScript("({url:location.href,scrollY,value:document.querySelector('#manual-filter').value,active:document.activeElement.id})"), foregroundBefore, "Worker search preserves foreground URL, scroll, input and focus");
   const firstCard = service.getState(account).creators[0];
   const activeRunId = service.getState(account).runId;
+  assert.equal(new URL(worker.contents.getURL()).searchParams.get("type"), "51");
+  assert.equal(profileNavigations.length, 0, "No profile request precedes a manual click");
   const parallel = await service.openConversation(account, firstCard);
-  assert.equal(parallel.status, "opened", "A verified card opens chat while background work continues");
+  assert.equal(parallel.status, "opened", "A search card opens chat while background work continues");
   assert.equal(service.getState(account).active, true);
   assert.equal(service.getState(account).runId, activeRunId);
   assert.equal(context.foregroundOperation.active, false);
@@ -242,22 +260,27 @@ async function main() {
   assert.equal(state.phase, "completed", state.message);
   assert.equal(context.operation.active, false);
   assert.deepEqual(new Set(state.creators.map((creator) => creator.userId)), new Set([USER_A, USER_E]));
-  assert.equal(state.creators.find((creator) => creator.userId === USER_A).followers, 12000, "Public profile follower count does not mix with likes or following");
+  assert.equal(state.creators.find((creator) => creator.userId === USER_A).followers, 12000, "Use visible user search stats, not likes");
   assert.equal(state.creators.some((creator) => creator.userId === USER_C), false, "Unknown fans excluded under numeric bounds");
   assert.equal(state.creators.some((creator) => creator.userId === WRONG_USER), false, "Wrong/missing POST keywords cannot pollute results");
-  assert.equal(state.creators.some((creator) => [USER_D, USER_F, USER_G, USER_H].includes(creator.userId)), false, "One-off, wrong-profile and favorites-only evidence do not count as industry creators");
-  assert.equal(state.candidates, 8);
-  assert.equal(state.checked, 8);
-  assert.equal(state.stage, "done");
-  assert.equal(contents.getURL(), chatUrl, "Remaining background profile visits do not navigate the foreground chat");
-  assert.ok(publications.some((snapshot) => snapshot.active && snapshot.creators.length > 0), "Verified cards stream before the search completes");
-  assert.ok(state.creators.every((creator) => creator.relevance.version === 2 && creator.relevance.status === "matched" && creator.relevance.matchedNotes >= 2));
-  assert.ok(publications.some((snapshot) => snapshot.stage === "collecting" && snapshot.candidates > 0 && snapshot.creators.length === 0), "Candidate search hits do not enter result cards");
-  assert.ok(publications.some((snapshot) => snapshot.stage === "checking"), "Profile verification stage is reported");
+  assert.equal(state.scanned, 8);
+  assert.equal(contents.getURL(), chatUrl, "Streaming results do not navigate the foreground chat");
+  assert.equal(profileNavigations.length, 1, "Only the manually opened chat visited a profile");
+  assert.ok(publications.some((snapshot) => snapshot.active && snapshot.creators.length === 1), "First card streams before the next page");
+  assert.ok(publications.some((snapshot) => snapshot.active && snapshot.creators.length === 2), "Next page appends while still searching");
+  assert.ok(publications.every((snapshot) => !("checked" in snapshot) && !("stage" in snapshot)));
   assert.ok(scrollRequests >= 1, "Normal page scrolling loads additional public users");
   assert.equal(JSON.stringify(state).includes("never-export"), false, "Never return arbitrary private fields");
   const creator = state.creators.find((creator) => creator.userId === USER_A);
-  const domCreator = state.candidateCards.find((card) => card.userId === USER_C);
+  assert.ok(publications.every((update) => !("candidateCards" in update) && !("checkingId" in update)));
+  assert.ok(publications.every((update) => update.creators.every((row) => [USER_A, USER_E].includes(row.userId))));
+  assert.ok(!JSON.stringify(publications).includes(USER_C), "Excluded profiles stay in the worker");
+  await service.search(account, { keyword: "家居", limit: 30 });
+  await service.waitForIdle(account);
+  const domCreator = service.getState(account).creators.find((card) => card.userId === USER_C);
+  assert.ok(domCreator && domCreator.followers === null, "Unrestricted searches stream note authors without follower stats");
+  assert.equal(new URL(worker.contents.getURL()).searchParams.get("type"), "0");
+  assert.equal(profileNavigations.length, 1, "No automatic profile visits for note authors");
   assert.equal(new URL(domCreator.profileUrl).searchParams.get("xsec_token"), `dom-token-${USER_C}`);
   const openedProfile = await service.openProfile(account, { ...domCreator, profileUrl: `${ORIGIN}/user/profile/${USER_C}` });
   assert.equal(openedProfile.url, domCreator.profileUrl);
@@ -266,6 +289,23 @@ async function main() {
   assert.equal(worker.contents.debugger.listenerCount("message"), 0, "Worker task listeners removed after completion");
   assert.equal(service.getState("another-account").creators.length, 0, "Public findings remain account-scoped");
   console.log("Creator fixture: streamed results and parallel chat passed");
+
+  await service.search(account, { keyword: "slow-image", limit: 1 });
+  await waitFor(() => releaseImage);
+  await waitFor(() => service.getState(account).creators.length === 1, 2500);
+  assert.equal(service.getState(account).creators[0].nickname, "先显示作者");
+  releaseImage();
+  await service.waitForIdle(account);
+  assert.equal(service.getState(account).phase, "completed");
+  console.log("Creator fixture: page results precede slow images");
+  await service.search(account, { keyword: "relay", limit: 1 });
+  await service.waitForIdle(account);
+  const relayed = service.getState(account);
+  assert.equal(relayed.phase, "completed", relayed.message);
+  assert.deepEqual(relayed.creators.map((creator) => creator.userId), [USER_A]);
+  assert.ok(publications.filter((update) => update.runId === relayed.runId).every((update) => update.creators.every((creator) => creator.userId !== WRONG_USER)));
+  assert.equal(contents.getURL(), openedProfile.url, "Search redirects do not change the foreground page");
+  console.log("Creator fixture: delayed search routing passed");
 
   for (const kind of ["capture", "pending", "operation"]) {
     if (kind === "capture") context.capture.active = true;
@@ -316,24 +356,13 @@ async function main() {
   assert.equal(worker.contents.debugger.listenerCount("message"), 0);
   assert.equal(contents.getURL(), foregroundChatBeforeStop, "Stopping a worker search does not stop or replace the foreground page");
   console.log("Creator fixture: worker-only cancellation passed");
-  scenario = "slow-profile";
-  await service.search(account, { keyword: "家居", minFollowers: 1000 });
-  await waitFor(() => profileRequested);
-  assert.equal(service.getState(account).stage, "checking");
-  service.stop(account);
+  scenario = "normal";
+  const beforeRestrictions = profileNavigations.length;
+  await service.search(account, { keyword: "blocked-search" });
   await service.waitForIdle(account);
-  releaseProfile?.();
-  await pause(100);
-  assert.equal(service.getState(account).phase, "stopped");
-  assert.equal(service.getState(account).creators.length, 0, "Late profile response cannot become verified results after stop");
-  assert.equal(context.operation.active, false);
-  scenario = "blocked-profile";
-  await service.search(account, { keyword: "家居" });
-  await service.waitForIdle(account);
-  assert.equal(service.getState(account).phase, "paused", "Platform verification pauses public profile checking conservatively");
+  assert.equal(service.getState(account).phase, "paused", "Platform captcha stops the search");
   assert.equal(context.operation.active, false);
   const taskUrl = worker.contents.getURL();
-  console.log("Creator fixture: profile cancellation and DOM verification pause passed");
   assert.equal((await service.openTaskPage(account)).status, "opened");
   const taskWindow = BrowserWindow.fromWebContents(worker.contents);
   assert.equal(taskWindow.isVisible(), true);
@@ -342,38 +371,33 @@ async function main() {
   assert.equal(taskWindow.isDestroyed(), false);
   assert.equal(worker.contents.getURL(), taskUrl, "Closing the task inspection window preserves the original verification page");
   console.log("Creator fixture: task inspection hide passed");
-  scenario = "http-limited-profile";
-  const beforeLimitedProfiles = profileNavigations.length;
-  await service.search(account, { keyword: "家居" });
+  await service.search(account, { keyword: "limited-api" });
   await service.waitForIdle(account);
-  assert.equal(service.getState(account).phase, "paused", "HTTP429 without a known DOM notice must stop verification");
-  assert.equal(profileNavigations.length - beforeLimitedProfiles, 1, "Do not continue checking profiles after a platform restriction");
+  assert.equal(service.getState(account).phase, "paused", "Search API HTTP429 pauses the worker");
   assert.equal(context.operation.active, false);
   assert.equal(worker.contents.isDestroyed(), true, "A new explicit search replaces a previously inspected worker");
   const replacementWorker = workers.at(-1);
-  console.log("Creator fixture: inspected worker replacement and document limit passed");
-  scenario = "api-limited-profile";
-  const beforeLimitedApi = profileNavigations.length;
-  await service.search(account, { keyword: "家居" });
-  await service.waitForIdle(account);
-  assert.equal(service.getState(account).phase, "paused", "A profile API HTTP429 pauses checking even if its document is HTTP200");
-  assert.equal(profileNavigations.length - beforeLimitedApi, 1);
-  console.log("Creator fixture: profile API limit passed");
-  scenario = "normal";
   await service.search(account, { keyword: "limited-search" });
   await service.waitForIdle(account);
   assert.equal(service.getState(account).phase, "paused", "Search-level HTTP429 without API or DOM hints pauses the worker");
-  console.log("Creator fixture: search document limit passed");
+  assert.equal(profileNavigations.length, beforeRestrictions);
+  console.log("Creator fixture: search DOM, API and document limits passed");
   scenario = "upgrade-profile";
   await service.search(account, { keyword: "家居", limit: 1 });
   await service.waitForIdle(account);
   assert.equal(service.getState(account).phase, "completed", service.getState(account).message);
   assert.equal(service.getState(account).creators.length, 1);
-  assert.equal(service.getState(account).creators[0].userId, USER_A, "The first matching profile survives its HTTP redirect through the shared HTTPS upgrader");
-  assert.equal(new URL(replacementWorker.contents.getURL()).pathname, `/user/profile/${USER_A}`);
-  assert.equal(new URL(replacementWorker.contents.getURL()).protocol, "https:");
+  assert.equal(new URL(replacementWorker.contents.getURL()).pathname, "/search_result/");
+  assert.equal(profileNavigations.length, beforeRestrictions);
+  const upgraded = await service.openProfile(account, creator);
+  assert.equal(new URL(upgraded.url).pathname, "/user/profile/" + USER_A);
+  assert.equal(new URL(upgraded.url).protocol, "https:");
   assert.equal(insecureRequests.length, 0, "Shared hardened session upgrades same-platform HTTP redirects before any plaintext request");
   scenario = "normal";
+  await service.openConversation(account, creator);
+  const reopenedConversation = contents.getURL();
+  assert.equal(new URL(reopenedConversation).pathname, new URL(foregroundChatBeforeStop).pathname);
+  assert.ok(new URL(reopenedConversation).searchParams.get("xsec_token"));
   slowRequested = false;
   await service.search(account, { keyword: "slow-search" });
   await waitFor(() => slowRequested);
@@ -382,7 +406,7 @@ async function main() {
   await service.waitForIdle(account);
   assert.equal(service.getState(account).phase, "paused", "Worker termination pauses only the background task");
   assert.equal(context.operation.active, false);
-  assert.equal(contents.getURL(), foregroundChatBeforeStop);
+  assert.equal(contents.getURL(), reopenedConversation);
   releaseSlow?.();
   await service.search(account, { keyword: "家居", limit: 1 });
   await service.waitForIdle(account);
@@ -391,7 +415,7 @@ async function main() {
   const viewers = [];
   const windowService = createCreatorDiscovery({ requireContext: () => context, createSearchWorker: factory,
     createProfilePane: (owner) => { const host = createCreatorPane({ WebContentsView, window, context: owner }); viewers.push(host); return host; },
-    pollIntervalMs: 20, initialWaitMs: 100, profileIntervalMs: 0, profileSettleMs: 50, profileTimeoutMs: 180 });
+    pollIntervalMs: 20, initialWaitMs: 100 });
   try {
     await windowService.search(account, { keyword: "家居", limit: 1 });
     await windowService.waitForIdle(account);
@@ -417,7 +441,7 @@ async function main() {
     assert.equal(BrowserWindow.getAllWindows().length, windowCount);
     assert.equal((await windowService.openConversation(account, creator)).userId, USER_A);
     assert.equal(viewers.length, 1);
-    assert.equal(contents.getURL(), foregroundChatBeforeStop);
+    assert.equal(contents.getURL(), reopenedConversation);
   } finally { await windowService.dispose(account); }
   assert.ok(viewers.every((host) => host.isDestroyed()));
   await waitFor(() => viewers.every((host) => host.contents.isDestroyed() && !window.contentView.children.includes(host.view)));
@@ -428,7 +452,7 @@ async function main() {
   context.disposed = true;
   await service.dispose(account);
   assert.ok(workers.every((host) => host.isDestroyed()), "Account disposal closes all workers without clearing its shared session");
-  console.log("PASS: isolated Electron independent same-session worker, streamed verified creators, parallel foreground chat and browsing state preservation, worker-only stop, task-window hide, worker termination/replacement, HTTPS redirect upgrade, scoped public evidence, range/unknown filtering, cancellation and zero message writes/sends");
+  console.log("PASS: isolated Electron independent same-session worker, streamed search results without profile visits, parallel foreground chat and browsing state preservation, worker-only stop, task-window hide, worker termination/replacement, HTTPS redirect upgrade, scoped public responses, range/unknown filtering, cancellation and zero message writes/sends");
 }
 
 main().catch((error) => {
@@ -436,7 +460,7 @@ main().catch((error) => {
   process.exitCode = 1;
 }).finally(async () => {
   releaseSlow?.();
-  releaseProfile?.();
+  releaseImage?.();
   if (context) context.disposed = true;
   if (service && context) await service.dispose(context.id).catch(() => {});
   await pause(100);

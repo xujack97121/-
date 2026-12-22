@@ -1284,7 +1284,7 @@ class AiService {
     this._throwIfJobStopped(job);
   }
 
-  async _fetchCompletion({ settings, apiKey, messages, controller, job, maxTokens = 8_192, progressContext = {}, forceBuffered = false, allowBufferedFallback = true, retryAttempt = 0 }) {
+  async _fetchCompletion({ settings, apiKey, messages, controller, job, maxTokens = 8_192, progressContext = {}, forceBuffered = false, allowBufferedFallback = true, retryAttempt = 0, timeoutMs }) {
     this._throwIfJobStopped(job);
     if (controller.signal.aborted) throw this._jobAbortError(job);
     const endpoint = providerEndpoint(settings.baseUrl, settings.wireApi);
@@ -1317,7 +1317,7 @@ class AiService {
     const abortAttempt = () => attemptController.abort();
     controller.signal.addEventListener("abort", abortAttempt, { once: true });
     let timedOut = false;
-    const requestTimeoutMs = this._requestTimeoutMs(settings, bodyBytes, remainingJobMs, Boolean(job));
+    const requestTimeoutMs = timeoutMs ?? this._requestTimeoutMs(settings, bodyBytes, remainingJobMs, Boolean(job));
     let timeout = null;
     const armTimeout = () => {
       clearTimeout(timeout);
@@ -1527,6 +1527,19 @@ class AiService {
         if (job.progressState) job.progressState.requestStartedAt = 0;
       }
     }
+  }
+
+  async cloneProvider() {
+    const credentials = await this._credentials();
+    if (!credentials.settings.model) throw new Error("请先选择生图模型并保存设置");
+    if (this.imageProfile) {
+      const { createImageEditor } = require("./reference-images.cjs");
+      return createImageEditor({ ...credentials, endpoint: modelsUrl(credentials.settings.baseUrl).replace(/\/models$/, "/images/edits") });
+    }
+    return async (messages, controller) => {
+      const content = await this._fetchCompletion({ ...credentials, messages, controller, maxTokens: 8192, timeoutMs: 120000 });
+      return parseJsonContent(content);
+    };
   }
 
   async testConnection() {

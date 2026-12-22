@@ -34,7 +34,9 @@ test("HTTPS upgrades cannot admit another platform, credentialed URL, unknown pr
 test("XHS tasks stay on the requested keyword, author or note, never the recommendations or login page", () => {
   const task = { kind: "notes", targetUrl: `${ORIGIN}/search_result/?keyword=fixture` };
   assert.equal(isXhsCapturePage(`${ORIGIN}/search_result?keyword=fixture&source=web`, task), true);
+  assert.equal(isXhsCapturePage(`${ORIGIN}/search_result?keyword=ｆｉｘｔｕｒｅ%20&source=web`, task), true);
   for (const value of [
+    `${ORIGIN}/search_result?keyword=fixture&keyword=other`, `${ORIGIN}/search_result`,
     `${ORIGIN}/`, `${ORIGIN}/search_result/?keyword=another`, "https://login.xiaohongshu.com/search_result/?keyword=fixture",
     "http://www.xiaohongshu.com/search_result/?keyword=fixture",
   ]) assert.equal(isXhsCapturePage(value, task), false);

@@ -1,3 +1,4 @@
+const { isXhsSearchPage } = require("./xhs-search.cjs");
 const HOMES = { xhs: "https://www.xiaohongshu.com/", douyin: "https://www.douyin.com/" };
 
 function accountPlatform(value = "xhs") {
@@ -43,8 +44,8 @@ function isXhsCapturePage(rawUrl, task) {
       return Boolean(id && id === task.noteId);
     }
     const pathname = (url) => url.pathname.replace(/\/+$/, "") || "/";
-    return pathname(current) === pathname(target)
-      && (pathname(target) !== "/search_result" || current.searchParams.get("keyword") === target.searchParams.get("keyword"));
+    if (pathname(target) === "/search_result") return isXhsSearchPage(rawUrl, target.searchParams.get("keyword"));
+    return pathname(current) === pathname(target);
   } catch { return false; }
 }
 

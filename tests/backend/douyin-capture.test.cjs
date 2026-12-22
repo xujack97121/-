@@ -143,7 +143,7 @@ function harness(platform = "douyin") {
   };
   vm.createContext(sandbox);
   vm.runInContext(`${fs.readFileSync(filename, "utf8")}
-    globalThis.testApi = { startTask, scrollOneStep, wireBrowserEvents, readResponseBody, makeCaptureState, publishCapturePayload, attachNetworkCapture };
+    globalThis.testApi = { startTask, stopAutoScroll, scrollOneStep, wireBrowserEvents, readResponseBody, makeCaptureState, publishCapturePayload, attachNetworkCapture };
     mainWindow = { isDestroyed: () => false, webContents: { isDestroyed: () => false, send: (channel, payload) => testMessages.push({ channel, payload }) } };
     accountRegistry = { get: id => ({ id, platform: testPlatform }), list: () => [] };
   `, Object.assign(sandbox, { testMessages: messages }), { filename });
@@ -301,6 +301,101 @@ test("XHS old search links are canonicalized and network listening is ready befo
   assert.equal(h.context.capture.navigationStarted, true);
 });
 
+test("XHS ignores late events from the departing search and does not arm scrolling until the requested keyword is ready", async () => {
+  const fixture = harness("xhs");
+  fixture.wireBrowserEvents(fixture.context);
+  const oldUrl = "https://www.xiaohongshu.com/search_result/?keyword=previous";
+  fixture.setUrl(oldUrl);
+  fixture.contents.loadURL = async (target) => {
+    fixture.contents.emit("did-navigate-in-page", {}, oldUrl, true);
+    fixture.contents.emit("dom-ready");
+    fixture.contents.emit("did-finish-load");
+    assert.equal(fixture.context.capture.startTimer, undefined);
+    const transition = "https://www.xiaohongshu.com/search_result/";
+    fixture.setUrl(transition);
+    fixture.contents.emit("did-navigate", {}, transition, 200);
+    fixture.contents.emit("dom-ready");
+    fixture.contents.emit("did-finish-load");
+    assert.ok(fixture.context.capture.pendingStartRunId);
+    assert.equal(fixture.context.capture.startTimer, undefined);
+    fixture.setUrl(target);
+    fixture.contents.emit("did-navigate-in-page", { url: target, isMainFrame: true });
+  };
+  const result = await fixture.startTask(fixture.context, { kind: "notes", url: "https://www.xiaohongshu.com/search_result/?keyword=new" });
+  assert.equal(result.active, true);
+  assert.equal(fixture.context.capture.pendingStartRunId, "");
+  assert.ok(fixture.context.capture.startTimer);
+  assert.equal(fixture.contents.listenerCount("dom-ready"), 0);
+  assert.equal(fixture.contents.listenerCount("did-navigate"), 1);
+});
+
+test("XHS retry on the same URL needs the new document, not its images or the old DOM", async () => {
+  const fixture = harness("xhs");
+  fixture.wireBrowserEvents(fixture.context);
+  const target = "https://www.xiaohongshu.com/search_result/?keyword=repeat";
+  fixture.setUrl(target);
+  let finishImages;
+  fixture.contents.loadURL = () => new Promise((resolve) => { finishImages = resolve; });
+  const task = fixture.startTask(fixture.context, { kind: "notes", url: target });
+  await new Promise((resolve) => setImmediate(resolve));
+  fixture.contents.emit("dom-ready");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fixture.context.capture.startTimer, undefined);
+  fixture.contents.emit("did-navigate", { url: target, httpResponseCode: 200 });
+  fixture.contents.emit("dom-ready");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(fixture.context.capture.startTimer);
+  finishImages();
+  assert.equal((await task).active, true);
+});
+
+test("XHS stop cancels a pending redirect without a stale startup error or a later automatic start", async () => {
+  const fixture = harness("xhs");
+  fixture.wireBrowserEvents(fixture.context);
+  const target = "https://www.xiaohongshu.com/search_result/?keyword=cancel";
+  const home = "https://www.xiaohongshu.com/explore";
+  fixture.contents.loadURL = async () => {
+    fixture.setUrl(home);
+    fixture.contents.emit("did-navigate", {}, home, 200);
+    fixture.contents.emit("did-finish-load");
+  };
+  const job = fixture.startTask(fixture.context, { kind: "notes", url: target });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(fixture.context.capture.pendingStartRunId);
+  fixture.stopAutoScroll(fixture.context);
+  assert.equal((await job).active, false);
+  fixture.setUrl(target);
+  fixture.contents.emit("did-navigate-in-page", {}, target, true);
+  fixture.contents.emit("did-finish-load");
+  assert.equal(fixture.context.capture.startTimer, undefined);
+  assert.equal(fixture.context.capture.active, false);
+  assert.equal(fixture.contents.listenerCount("dom-ready"), 0);
+  assert.equal(fixture.messages.some((item) => item.payload.phase === "error"), false);
+});
+
+test("XHS login, verification, access limits and a wrong keyword report distinct errors without URL parameters", async () => {
+  const origin = "https://www.xiaohongshu.com";
+  for (const [destination, status, expected] of [
+    ["/login?from=private-fixture", 200, /登录/], ["/captcha?from=private-fixture", 200, /验证/],
+    ["/search_result/?keyword=another", 200, /关键词/], ["/search_result/?keyword=match", 429, /限制/],
+  ]) {
+    const fixture = harness("xhs");
+    fixture.wireBrowserEvents(fixture.context);
+    fixture.contents.loadURL = async () => {
+      fixture.setUrl(origin + destination);
+      fixture.contents.emit("did-navigate", {}, origin + destination, status);
+      fixture.contents.emit("did-finish-load");
+    };
+    await assert.rejects(fixture.startTask(fixture.context, { kind: "notes", url: origin + "/search_result/?keyword=match" }), expected);
+    const errors = fixture.messages.filter(({ payload }) => payload.phase === "error");
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].payload.startupFailed, true);
+    assert.doesNotMatch(errors[0].payload.message, /private-fixture|https:/);
+    assert.equal(fixture.context.capture.pendingStartRunId, "");
+    assert.equal(fixture.context.capture.active, false);
+  }
+});
+
 test("failure to attach the listener cannot start an unobserved capture", async () => {
   const h = harness("xhs");
   let navigated = false;
@@ -341,6 +436,12 @@ test("XHS pending requests cannot move from an old run or unrelated feed into a 
   await h.startTask(h.context, { kind: "notes", url: "https://www.xiaohongshu.com/search_result?keyword=new" });
   emit("Network.responseReceived", { requestId: "old", response: { url: api, status: 200 } });
   assert.equal(h.context.pendingResponses.size, 0);
+  for (const documentURL of ["https://www.xiaohongshu.com/explore", "https://www.xiaohongshu.com/search_result?keyword=old"]) {
+    emit("Network.requestWillBeSent", { requestId: "late", documentURL, request: { url: api } });
+    emit("Network.responseReceived", { requestId: "late", response: { url: api, status: 403 } });
+    assert.equal(h.context.capture.active, true, "A late rejection for a previous page must not stop the new search");
+    assert.equal(h.context.requestRuns.size, 0);
+  }
   const feed = "https://edith.xiaohongshu.com/api/sns/web/v1/homefeed";
   emit("Network.requestWillBeSent", { requestId: "feed", request: { url: feed } });
   emit("Network.responseReceived", { requestId: "feed", response: { url: feed, status: 200 } });

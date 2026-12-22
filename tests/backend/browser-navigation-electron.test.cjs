@@ -33,6 +33,17 @@ function fixtureResponse(request, origin, platform, label) {
     return new Response("", { status: 302, headers: { Location: "https://embedded.example/ready?token=fixture-private" } });
   if (url.pathname === "/external-main-redirect")
     return new Response("", { status: 302, headers: { Location: "https://outside.example/login?token=fixture-private" } });
+  if (platform === "xhs" && url.pathname === "/search_result/" && url.searchParams.get("keyword") === "relay")
+    return new Response("", { status: 302, headers: { Location: origin + "/explore?relay=1" } });
+  if (platform === "xhs" && url.pathname === "/explore" && url.searchParams.has("relay")) {
+    return new Response(`<script>
+      fetch('/api/sns/web/v1/search/notes?source=wrong');
+      setTimeout(() => {
+        history.replaceState({}, '', '/search_result?source=web&keyword=relay');
+        fetch('/api/sns/web/v1/search/notes?source=expected');
+      }, 140);
+    </script>`, { headers: { "Content-Type": "text/html" } });
+  }
   if (platform === "xhs" && url.pathname === "/search_result") {
     const target = new URL(request.url);
     target.protocol = "http:";
@@ -41,6 +52,9 @@ function fixtureResponse(request, origin, platform, label) {
   }
   if (platform === "xhs" && url.pathname === "/search_result/" && url.searchParams.get("keyword") === "home")
     return new Response("", { status: 302, headers: { Location: `${origin}/` } });
+  if (platform === "xhs" && url.pathname === "/search_result/" && url.searchParams.get("keyword") === "login-modal") {
+    return new Response('<main style="height:3000px"><div class="login-modal">登录</div></main>', { headers: { "Content-Type": "text/html" } });
+  }
   if (platform === "xhs" && url.pathname === "/search_result/" && url.searchParams.get("keyword") === "loop") {
     const target = new URL(request.url);
     target.protocol = "http:";
@@ -177,6 +191,17 @@ async function main() {
       }
       assert.ok(redirects.some((item) => item.url.startsWith("http://www.xiaohongshu.com/") && item.mainFrame && !item.prevented));
       assert.equal(insecureRequests.length, 0, "HTTP redirects are upgraded before any plaintext request");
+      const relayStart = messages.length;
+      const relay = await api.startTask(context, { kind: "notes", url: origin + "/search_result/?keyword=relay", target: 100 });
+      assert.equal(relay.active, true);
+      assert.equal(context.capture.pendingStartRunId, "");
+      assert.equal(new URL(contents.getURL()).searchParams.get("keyword"), "relay");
+      const relayed = () => messages.slice(relayStart).filter((item) => item.channel === "collector:capture" && item.payload.runId === relay.runId);
+      await waitFor(() => relayed().length);
+      assert.deepEqual(relayed().map((item) => new URL(item.payload.url).searchParams.get("source")), ["expected"]);
+      assert.ok(!messages.slice(relayStart).some((item) => item.payload.phase === "error"));
+      await contents.executeJavaScript("history.pushState({}, '', '/search_result?keyword=different')");
+      await waitFor(() => !context.capture.active);
       for (const keyword of ["home", "loop"]) {
         const before = messages.length;
         await assert.rejects(api.startTask(context, {
@@ -185,6 +210,9 @@ async function main() {
         assert.equal(context.capture.active, false);
         assert.equal(context.capture.pendingStartRunId, "");
         assert.equal(messages.slice(before).some((item) => item.channel === "collector:capture"), false);
+        const errors = messages.slice(before).filter((item) => item.channel === "collector:status" && item.payload.phase === "error");
+        assert.equal(errors.length, 1, "Report a failed startup once");
+        assert.equal(errors[0].payload.startupFailed, true);
         assert.equal(messages.slice(before).some((item) => String(item.payload.message || "").includes("fixture-private")), false);
       }
       const before = messages.length;
@@ -192,6 +220,11 @@ async function main() {
       await waitFor(() => !context.capture.active);
       assert.ok(messages.slice(before).some((item) => item.channel === "collector:status" && item.payload.phase === "error" && /限制/.test(item.payload.message)));
       assert.equal(messages.slice(before).some((item) => item.channel === "collector:capture"), false);
+      const modalStart = messages.length;
+      await api.startTask(context, { kind: "notes", url: origin + "/search_result/?keyword=login-modal" });
+      await waitFor(() => !context.capture.active, 3000);
+      assert.equal(await contents.executeJavaScript("window.scrollY"), 0);
+      assert.ok(messages.slice(modalStart).some((item) => item.channel === "collector:status" && item.payload.phase === "error" && /登录/.test(item.payload.message)));
       await api.startTask(context, { kind: "notes", url: `${origin}/search_result/?keyword=fixture`, target: 100 });
     }
     await contents.executeJavaScript("location.href='/external-main-redirect'; void 0");

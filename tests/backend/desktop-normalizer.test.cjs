@@ -29,6 +29,18 @@ const preview = normalizeCapture('/search/notes', [{ id: 'cover-test', note_card
 assert.equal(preview.coverUrl, 'https://fixture.xhscdn.com/thumb.jpg');
 assert.deepEqual(preview.images, ['https://fixture.xhscdn.com/full.jpg']);
 
+const original = normalizeCapture('/search/notes', [
+  { id: 'photo', note_card: { title: '笔记', user: { nickname: '作者', avatar: '//fixture.xhscdn.com/avatar' },
+    cover: { width: 900, height: 1200, urlPre: '//fixture.xhscdn.com/preview', urlDefault: '//fixture.xhscdn.com/display', infoList: [{ url: 'file:///ignore' }] },
+    imageList: [{ url_list: ['https://fixture.xhscdn.com/full'] }, '//fixture.xhscdn.com/second'] } },
+  { id: 'photo', note_card: { title: '笔记', user: { nickname: '作者' } } },
+]).notes[0];
+assert.equal(original.coverUrl, 'https://fixture.xhscdn.com/display');
+assert.deepEqual(original.coverAlternates, ['https://fixture.xhscdn.com/preview']);
+assert.deepEqual(original.images, ['https://fixture.xhscdn.com/full', 'https://fixture.xhscdn.com/second']);
+assert.equal(original.avatarUrl, 'https://fixture.xhscdn.com/avatar');
+assert.deepEqual([original.coverWidth, original.coverHeight], [900, 1200]);
+
 const inferredTimeId = "6a47919900000000160277c9";
 const inferredTimeResult = normalizeCapture("https://edith.xiaohongshu.com/api/sns/web/v1/search/notes", {
   data: { items: [{ id: inferredTimeId, note_card: { display_title: "缺少发布时间的搜索结果", type: "normal", user: { nickname: "作者" }, interact_info: { liked_count: "101" } } }] },

@@ -1,6 +1,6 @@
 {
   "name": "xiaohongshu-multi-account-collector",
-  "version": "2.1.11",
+  "version": "3.0.8",
   "description": "支持多账号隔离登录的小红书公开数据采集与笔记操作工作台",
   "author": "xujack",
   "private": true,
@@ -15,9 +15,11 @@
     "package:win": "npm run build && npm run desktop:check && electron-builder --win nsis --x64 --publish never",
     "package:mac": "npm run build && npm run desktop:check && bash scripts/package-mac.sh",
     "check": "npm run build && npm run desktop:check && npm test && npm run test:note-clone && npm run test:douyin && npm run test:opinion && npm run test:updates && npm run test:direct-messages && npm run test:creators && node scripts/verify-release.cjs",
-    "test:note-clone": "node --test tests/backend/note-clone.test.cjs tests/backend/image-model-settings.test.cjs",
+    "test:note-clone": "node --test tests/backend/note-clone.test.cjs tests/backend/note-covers.test.cjs tests/backend/image-model-settings.test.cjs tests/backend/ai-clone.test.cjs tests/backend/operation-queue.test.cjs",
+    "test:electron-model-settings": "electron tests/backend/global-model-settings-electron.test.cjs",
     "test:electron-note-clone": "electron tests/backend/note-clone-electron.test.cjs",
-    "test:creators": "node --check backend/creators/creator-discovery.cjs && node --check backend/creators/creator-worker.cjs && node --check backend/creators/creator-data.cjs && node --check backend/creators/creator-page.cjs && node --check backend/creators/creator-relevance.cjs && node --test tests/backend/creator-discovery.test.cjs tests/backend/creator-worker.test.cjs tests/backend/creator-relevance.test.cjs tests/backend/creator-ipc-routing.test.cjs tests/backend/creator-browser-routing.test.cjs && node tests/frontend/creator-discovery.test.mjs",
+    "test:electron-studio": "electron tests/backend/studio-electron.test.cjs",
+    "test:creators": "node --check backend/creators/creator-discovery.cjs && node --check backend/creators/creator-worker.cjs && node --check backend/creators/creator-data.cjs && node --check backend/creators/creator-page.cjs && node --test tests/backend/creator-discovery.test.cjs tests/backend/creator-worker.test.cjs tests/backend/creator-ipc-routing.test.cjs tests/backend/creator-browser-routing.test.cjs && node tests/frontend/creator-discovery.test.mjs",
     "test:electron-creators": "electron tests/backend/creator-discovery-electron.test.cjs",
     "test:direct-messages": "node --check backend/operations/direct-message-host.cjs && node --check backend/operations/direct-message-page.cjs && node --check backend/operations/direct-message-service.cjs && node --test tests/backend/direct-message-service.test.cjs && node tests/frontend/direct-messages.test.mjs",
     "test:electron-direct-messages": "electron tests/backend/direct-message-electron.test.cjs",
@@ -38,6 +40,7 @@
     "electron-updater": "6.8.9"
   },
   "devDependencies": {
+    "@remotion/player": "4.0.550",
     "@tabler/icons-react": "^3.46.0",
     "@vitejs/plugin-react": "5.0.4",
     "electron": "43.2.0",
@@ -45,6 +48,7 @@
     "js-yaml": "4.3.1",
     "react": "19.2.0",
     "react-dom": "19.2.0",
+    "remotion": "4.0.550",
     "vite": "6.4.2"
   },
   "build": {

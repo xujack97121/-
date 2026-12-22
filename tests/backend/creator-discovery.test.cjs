@@ -68,7 +68,7 @@ function fixture(options = {}) {
       type: "Document", frameId: "main-frame", loaderId: loader,
       documentURL: nextUrl, requestId: `document-${loader}`, request: { url: nextUrl },
     });
-    if (options.load && (!data.profileId(nextUrl) || options.loadProfiles || api.service.getState(context.id).phase === "idle")) await options.load(nextUrl, api);
+    if (options.load) await options.load(nextUrl, api);
     loading = false;
     contents.emit("did-navigate", {}, nextUrl);
   };
@@ -77,25 +77,11 @@ function fixture(options = {}) {
     if (options.execute) return options.execute(script, api);
     if (script.includes("function readCreatorSearch(")) return { pageMatches: true, rows: options.rows || [], empty: true };
     if (script.includes("function scrollCreatorSearch(")) return { moved: false, atBottom: true };
-    if (script.includes("function readCreatorProfile(")) {
-      const userId = data.profileId(url);
-      if (options.profile) return options.profile(userId, api);
-      const candidates = [...(options.rows || []), ...[...bodies.values()].flatMap((body) => data.extractCreators(body))];
-      const found = candidates.map(data.normalizeCreator).filter((creator) => creator?.userId === userId)
-        .reduce((previous, incoming) => data.mergeCreator(previous, incoming), null);
-      return {
-        pageMatches: true, profileReady: true, userId, authoredConfirmed: true,
-        creator: { ...found, userId, profileUrl: url, description: "专注美妆护肤内容分享", tags: ["美妆"] },
-        notes: [1, 2, 3].map((index) => ({
-          id: `65b20000000000000000000${index}`, authorId: userId, source: "profile",
-          title: `美妆护肤教程${index}`, description: "彩妆与护肤经验",
-        })),
-      };
-    }
     if (script.includes("function confirmConversation(")) return { status: "opened", userId: USER_A };
     if (script.includes("function openConversation(")) return { status: "opened" };
     throw new Error("Unexpected page script");
   };
+  contents.mainFrame = { executeJavaScript: contents.executeJavaScript };
   foregroundContents.isDestroyed = () => foregroundDestroyed;
   foregroundContents.getURL = () => foregroundUrl;
   foregroundContents.isLoading = () => foregroundLoading;
@@ -163,7 +149,6 @@ function fixture(options = {}) {
     onProgress: (state) => events.push({ progress: state }),
     pollIntervalMs: 2, searchTimeoutMs: 150, initialWaitMs: 0,
     navigationTimeoutMs: 100, conversationTimeoutMs: 50, scrollIntervalMs: 0, maxScrolls: 4,
-    profileIntervalMs: 0, profileSettleMs: 0, profileTimeoutMs: 20, verificationTimeoutMs: 1000,
     ...options.serviceOptions,
   });
   return api;
@@ -201,6 +186,8 @@ test("只接受 HTTPS 平台笔记/用户搜索及完全匹配的 GET/POST 关�
   const query = `${API}?keyword=${encodeURIComponent("美妆")}`;
   assert.equal(data.isCreatorSearchRequest({ url: query }, "美妆"), true);
   assert.equal(data.isCreatorSearchRequest({ url: API, method: "POST", postData: '{"keyword":"美妆"}' }, "美妆"), true);
+  assert.equal(data.isCreatorSearchRequest({ url: API, method: "POST", postData: '{"search_user_request":{"keyword":"美妆"}}' }, "美妆"), true);
+  assert.equal(data.isCreatorSearchRequest({ url: query, method: "POST", postData: '{"search_user_request":{"keyword":"穿搭"}}' }, "美妆"), false);
   assert.equal(data.isCreatorSearchRequest({ url: API.replace("www.", "edith."), method: "POST", postData: "keyword=%E7%BE%8E%E5%A6%86" }, "美妆"), true);
   assert.equal(data.isCreatorSearchRequest({ url: query.replace("/usersearch", "/notes") }, "美妆"), true);
   for (const request of [
@@ -276,16 +263,17 @@ test("被动搜索网络和 DOM 合并去重，精确范围筛选，释放账号
   assert.equal(done.creators.length, 1);
   assert.equal(done.creators[0].followers, 12000);
   assert.equal(done.scanned, 3);
-  assert.equal(done.candidates, 3);
-  assert.equal(done.checked, 3);
-  assert.equal(done.stage, "done");
-  assert.equal(done.creators[0].relevance.status, "matched");
-  const discovered = api.events.map((event) => event.progress).find((progress) => progress?.stage === "collecting" && progress.candidateCards.length === 3);
-  assert.ok(discovered);
-  assert.equal(discovered.creators.length, 0);
-  assert.deepEqual(done.candidateCards.map((card) => card.userId), discovered.candidateCards.map((card) => card.userId));
-  assert.equal(done.candidateCards.find((card) => card.userId === USER_A).outcome, "matched");
-  assert.equal(done.candidateCards.find((card) => card.userId === USER_B).outcome, "rejected");
+  assert.equal(new URL(api.contents.getURL()).searchParams.get("type"), "51");
+  const updates = api.events.map((event) => event.progress).filter(Boolean);
+  const first = updates.find((progress) => progress.active && progress.creators.length);
+  assert.equal(first.scanned, 2);
+  assert.equal(done.creators[0].nickname, "DOM 达人");
+  for (const progress of [...updates, done]) {
+    assert.equal("candidateCards" in progress || "checkingId" in progress || "checked" in progress || "stage" in progress, false);
+    assert.equal(progress.matched, progress.creators.length);
+    assert.ok(progress.creators.every((creator) => creator.userId === USER_A && !("relevance" in creator)));
+    assert.ok(!JSON.stringify(progress).includes(USER_B) && !JSON.stringify(progress).includes(USER_C));
+  }
   assert.equal(api.context.operation.active, false);
   assert.deepEqual(api.events.filter((event) => "throttle" in event).map((event) => event.throttle), [false, true]);
   assert.equal(api.foregroundContents.getURL(), `${ORIGIN}/`, "Background search never navigates the foreground");
@@ -296,107 +284,130 @@ test("被动搜索网络和 DOM 合并去重，精确范围筛选，释放账号
   assert.ok(api.events.filter((event) => event.progress).every((event) => event.progress.accountId === "account-a"));
 });
 
-test("综合笔记响应只提取作者候选，搜索命中文本和昵称不能代替主页证据", async () => {
+test("笔记搜索在页面加载完成前推送首批作者，后续结果去重追加，不访问主页", async () => {
+  const firstPage = deferred();
+  const nextPage = deferred();
   const api = fixture({
     load: async (_url, host) => {
       const requestId = host.request({ url: NOTES_API, method: "POST", postData: '{"keyword":"美妆"}' });
       host.respond(requestId, { data: { items: [
-        { id: NOTE_A, model_type: "note", note_card: { display_title: "美妆领域专家", desc: "美妆", user: { user_id: USER_A, nickname: "美妆", desc: "专注美妆", tags: ["美妆"] } } },
+        { id: NOTE_A, model_type: "note", note_card: { user: { user_id: USER_A, nickname: "笔记作者", xsec_token: "navigation" } } },
         { id: NOTE_A, model_type: "note", note_card: { user: { user_id: USER_A } } },
       ] } }, { response: { url: NOTES_API, status: 200, mimeType: "application/json" } });
       await pause();
+      firstPage.resolve();
+      await nextPage.promise;
     },
-    profile: (userId) => ({
-      pageMatches: true, profileReady: true, userId, authoredConfirmed: true,
-      creator: { userId, profileUrl: data.publicProfileUrl(userId), description: "", tags: [], followers: 5000 },
-      notes: [{ id: NOTE_A, title: "偶尔买了一支美妆口红", authorId: userId, source: "profile" }],
-    }),
+    rows: [{ userId: USER_A, nickname: "更新后的昵称", followers: 3000 }, { userId: USER_B }],
   });
   await api.service.search("account-a", { keyword: "美妆" });
+  await firstPage.promise;
+  const first = api.service.getState("account-a");
+  assert.equal(first.active, true);
+  assert.equal(api.contents.isLoading(), true);
+  assert.deepEqual(first.creators.map((creator) => creator.userId), [USER_A]);
+  assert.equal(first.creators[0].followers, null);
+  assert.ok(api.events.some(({ progress }) => progress?.active && progress.creators.length === 1));
+  nextPage.resolve();
   await api.service.waitForIdle("account-a");
   const done = api.service.getState("account-a");
   assert.equal(done.phase, "completed");
-  assert.equal(done.candidates, 1);
-  assert.equal(done.checked, 1);
-  assert.equal(done.creators.length, 0);
-  assert.equal(done.insufficient + done.rejected, 1);
+  assert.deepEqual(done.creators.map((creator) => creator.userId), [USER_A, USER_B]);
+  assert.equal(done.creators[0].nickname, "更新后的昵称");
+  assert.equal(done.creators[0].followers, 3000);
+  assert.match(done.creators[0].profileUrl, /xsec_token=navigation/);
+  assert.equal(first.creators[0].nickname, "笔记作者");
+  assert.deepEqual(api.events.filter((event) => event.navigation).map((event) => event.navigation), [data.searchUrl("美妆")]);
+  assert.ok(api.scripts.every((script) => !script.includes("readCreatorProfile")));
 });
 
-test("主页证据严格归属、去重、八条封顶，不接受收藏/未知作者/已置顶样本", () => {
-  const value = {
-    pageMatches: true, profileReady: true, userId: USER_A, authoredConfirmed: true,
-    creator: { userId: USER_A, profileUrl: data.publicProfileUrl(USER_A) },
-    notes: [
-      { id: NOTE_A, title: "重复笔记", authorId: USER_A, source: "profile" },
-      { id: NOTE_A, title: "重复笔记", authorId: USER_A, source: "profile" },
-      { id: USER_B, title: "错作者", authorId: USER_B, source: "profile" },
-      { id: USER_C, title: "收藏", authorId: USER_A, source: "favorites" },
-      { id: "65b200000000000000000099", title: "旧置顶", authorId: USER_A, source: "profile", pinned: true },
-      ...Array.from({ length: 12 }, (_value, index) => ({
-        id: `65b2000000000000000000${String(index + 10).padStart(2, "0")}`, title: `原创${index}`, authorId: USER_A, source: "profile",
-      })),
-    ],
-  };
-  assert.equal(data.normalizeProfileEvidence(value, USER_A).notes.length, 8);
-  assert.equal(data.normalizeProfileEvidence({ ...value, authoredConfirmed: false }, USER_A).notes.length, 0);
-  assert.equal(data.normalizeProfileEvidence({ ...value, userId: USER_B }, USER_A), null);
-  assert.equal(data.normalizeProfileEvidence({ ...value, creator: { userId: USER_B } }, USER_A), null);
-});
-
-test("首次主页跳转遇到验证：35 张卡片在核验前可见，暂停后全部保留且不计为匹配", async () => {
-  const rows = Array.from({ length: 35 }, (_, index) => ({ userId: (index + 1).toString(16).padStart(24, "0"), nickname: `候选 ${index + 1}` }));
-  const api = fixture({ rows, loadProfiles: true, load: (url, host) => {
-    if (data.profileId(url)) host.setUrl(`${ORIGIN}/captcha`);
+test("仅 DOM 有结果时不等待图片加载，到达上限立即释放监听与锁", async () => {
+  const images = deferred();
+  const api = fixture({ rows: [{ userId: USER_A }], load: async (_url, host) => {
+    host.contents.emit("dom-ready");
+    await images.promise;
   } });
+  await api.service.search("account-a", { keyword: "美妆", limit: 1 });
+  await api.service.waitForIdle("account-a");
+  const done = api.service.getState("account-a");
+  assert.equal(done.phase, "completed");
+  assert.deepEqual(done.creators.map((creator) => creator.userId), [USER_A]);
+  assert.equal(api.contents.listenerCount("dom-ready"), 0);
+  assert.equal(api.context.operation.active, false);
+  assert.equal(api.events.some(({ stopped }) => stopped), true);
+  images.resolve();
+  await pause();
+  assert.deepEqual(api.service.getState("account-a"), done);
+});
+
+test("单批 35 位作者立即展示前 30 位，到上限不再滚动或等待空闲", async () => {
+  const rows = Array.from({ length: 35 }, (_, index) => ({ userId: (index + 1).toString(16).padStart(24, "0") }));
+  const api = fixture({ rows, serviceOptions: { initialWaitMs: 6000 } });
   await api.service.search("account-a", { keyword: "社交", limit: 30 });
   await api.service.waitForIdle("account-a");
   const done = api.service.getState("account-a");
-  assert.deepEqual([done.phase, done.checked, done.creators.length, done.candidateCards.length, done.checkingId], ["paused", 0, 0, 35, ""]);
-  const first = api.events.map((event) => event.progress).find((progress) => progress?.stage === "collecting" && progress.candidates === 35);
-  assert.deepEqual(done.candidateCards, first.candidateCards);
-  assert.equal(api.service.getState("account-b").candidateCards.length, 0);
+  assert.equal(done.phase, "completed");
+  assert.deepEqual(done.creators.map((creator) => creator.userId), rows.slice(0, 30).map((row) => row.userId));
+  assert.ok(api.events.some(({ progress }) => progress?.active && progress.creators.length === 30));
+  assert.equal(api.events.filter((event) => event.navigation).length, 1);
+  assert.equal(api.scripts.length, 1);
+  assert.equal(api.service.getState("account-b").creators.length, 0);
 });
 
-test("主页未知粉丝与空简介/标签不回退搜索候选，范围筛选不能静默通过", async () => {
-  const api = fixture({
-    rows: [{ userId: USER_A, followers: 12000, description: "专注美妆", tags: ["美妆"] }],
-    profile: (userId) => ({
-      pageMatches: true, profileReady: true, userId, authoredConfirmed: true,
-      creator: { userId, profileUrl: data.publicProfileUrl(userId), followers: null, description: "", tags: [] },
-      notes: ["美妆底妆教程", "美妆口红测评", "彩妆眼妆教程"].map((title, index) => ({
-        id: `65b20000000000000000000${index + 1}`, title, authorId: userId, source: "profile",
-      })),
-    }),
-  });
-  await api.service.search("account-a", { keyword: "美妆", minFollowers: 1000 });
+test("粉丝数补齐时即使作者总数不变也增量更新，超出范围移除，重复批次不重复推送", async () => {
+  const pages = [
+    [row(USER_A, null), row(USER_B, 1200), row(USER_C, 400)],
+    [row(USER_A, 2500), row(USER_B, 1200)],
+    [row(USER_A, 2500), row(USER_B, 1200)],
+    [row(USER_A, 2800), row(USER_B, 9000)],
+  ];
+  const api = fixture({ execute: async (script) => {
+    if (script.includes("scrollCreatorSearch")) return { moved: true };
+    const rows = pages.shift();
+    return { pageMatches: true, rows, empty: !pages.length };
+  } });
+  await api.service.search("account-a", { keyword: "美妆", minFollowers: 1000, maxFollowers: 5000 });
+  await api.service.waitForIdle("account-a");
+  const updates = api.events.map((event) => event.progress).filter((state) => state?.active && state.scanned);
+  assert.deepEqual(updates.map((state) => state.creators.map((creator) => creator.userId)), [[USER_B], [USER_B, USER_A], [USER_A]]);
+  assert.equal(updates.at(-1).creators[0].followers, 2800);
+  assert.equal(api.service.getState("account-a").phase, "completed");
+});
+
+test("设置粉丝范围时不把未知粉丝计为零，提示调整范围，不补查主页", async () => {
+  const api = fixture({ rows: [{ userId: USER_A }] });
+  await api.service.search("account-a", { keyword: "美妆", minFollowers: 0 });
   await api.service.waitForIdle("account-a");
   const done = api.service.getState("account-a");
-  assert.equal(done.creators.length, 0);
-  assert.equal(done.checked, 1);
-  assert.equal(done.rejected, 1);
+  assert.deepEqual(done.creators, []);
+  assert.match(done.message, /不限/);
+  assert.equal(api.events.filter((event) => event.navigation).length, 1);
 });
 
-test("主页核验中可取消，迟到的公开证据不能进入已停止或其他账号结果", async () => {
-  const pendingProfile = deferred();
-  const requestedProfile = deferred();
-  const api = fixture({
-    rows: [{ userId: USER_A }],
-    profile: async () => { requestedProfile.resolve(); return pendingProfile.promise; },
-  });
+test("停止保留已推送的卡片，忽略迟到的下一页", async () => {
+  const entered = deferred();
+  const second = deferred();
+  let firstPage = true;
+  const api = fixture({ execute: async (script) => {
+    if (script.includes("scrollCreatorSearch")) return { moved: true };
+    if (firstPage) {
+      firstPage = false;
+      return { pageMatches: true, rows: [{ userId: USER_A }] };
+    }
+    entered.resolve();
+    return second.promise;
+  } });
   await api.service.search("account-a", { keyword: "美妆" });
-  await requestedProfile.promise;
-  assert.equal(api.service.getState("account-a").stage, "checking");
+  await entered.promise;
   api.service.stop("account-a");
   await api.service.waitForIdle("account-a");
-  assert.equal(api.context.operation.active, false);
-  pendingProfile.resolve({
-    pageMatches: true, profileReady: true, userId: USER_A, authoredConfirmed: true,
-    creator: { userId: USER_A, description: "美妆", tags: ["美妆"] }, notes: [],
-  });
+  second.resolve({ pageMatches: true, rows: [{ userId: USER_B }] });
   await pause();
-  assert.equal(api.service.getState("account-a").creators.length, 0);
+  const stopped = api.service.getState("account-a");
+  assert.equal(stopped.phase, "stopped");
+  assert.deepEqual(stopped.creators.map((creator) => creator.userId), [USER_A]);
   assert.equal(api.service.getState("account-b").creators.length, 0);
-  assert.equal(api.service.getState("account-a").checked, 0);
+  assert.equal(api.context.operation.active, false);
 });
 
 test("POST 请求体关键词校验、错误 frame/loader/页面及旧响应全部排除", async () => {
@@ -478,6 +489,35 @@ test("停止加载与慢响应可立即取消、释放锁且不发布陈旧结�
   assert.equal(hanging.context.operation.active, false);
   assert.ok(hanging.events.some((event) => event.stopped));
   navigation.resolve();
+});
+
+test("中途取消达人搜索的页面跳转时清理监听，不读推荐页，不误报暂停", async () => {
+  const api = fixture({ load: async (_url, host) => {
+    host.setUrl(ORIGIN + "/explore");
+    host.contents.emit("did-navigate", {}, host.contents.getURL(), 200);
+    host.contents.emit("dom-ready");
+  } });
+  await api.service.search("account-a", { keyword: "美妆" });
+  await pause();
+  assert.equal(api.service.getState("account-a").active, true);
+  api.service.stop("account-a");
+  await api.service.waitForIdle("account-a");
+  assert.equal(api.service.getState("account-a").phase, "stopped");
+  assert.equal(api.context.operation.active, false);
+  assert.equal(api.scripts.length, 0);
+  for (const event of ["dom-ready", "did-navigate", "did-navigate-in-page", "did-fail-provisional-load"]) assert.equal(api.contents.listenerCount(event), 0);
+});
+
+test("达人后台遇到验证页时只提示检查任务页面，不显示完整地址", async () => {
+  const api = fixture({ load: async (_url, host) => host.setUrl(ORIGIN + "/captcha?token=private-fixture") });
+  await api.service.search("account-a", { keyword: "美妆" });
+  await api.service.waitForIdle("account-a");
+  const state = api.service.getState("account-a");
+  assert.equal(state.phase, "paused");
+  assert.match(state.message, /验证.*检查任务页面/);
+  assert.doesNotMatch(state.message, /private-fixture|左侧|https:/);
+  assert.deepEqual(state.creators, []);
+  assert.equal(api.scripts.length, 0);
 });
 
 test("任务初始失败、渲染失败、导航离开和平台限制均释放锁", async () => {
@@ -746,55 +786,28 @@ test("后台崩溃与搜索文档 HTTP429 保守暂停，前台聊天页保持�
   await limited.service.search("account-a", { keyword: "美妆" });
   await limited.service.waitForIdle("account-a");
   assert.equal(limited.service.getState("account-a").phase, "paused");
-  assert.equal(limited.service.getState("account-a").checked, 0);
+  assert.equal(limited.service.getState("account-a").creators.length, 0);
 });
 
-test("阶段切换后迟到的导航事件/搜索响应不能覆盖当前主页身份", async () => {
-  const api = fixture({
-    rows: [{ userId: USER_A, followers: 5000 }],
-    profile: (userId, host) => {
-      host.contents.emit("did-navigate", {}, data.searchUrl("美妆"));
-      host.debuggerApi.emit("message", {}, "Network.requestWillBeSent", {
-        type: "Document", frameId: "main-frame", loaderId: "old-search-loader", requestId: "old-document",
-        request: { url: data.searchUrl("美妆") },
-      });
-      return {
-        pageMatches: true, profileReady: true, userId, authoredConfirmed: true,
-        creator: { userId, profileUrl: data.publicProfileUrl(userId), description: "美妆", tags: ["美妆"], followers: 5000 },
-        notes: [1, 2, 3].map((index) => ({
-          id: `65b20000000000000000000${index}`, title: `美妆护肤教程${index}`, authorId: userId, source: "profile",
-        })),
-      };
-    },
-  });
+test("搜索途中出现平台访问限制，暂停翻页并保留已返回的作者", async () => {
+  const api = fixture({ execute: async (script, host) => {
+    if (script.includes("readCreatorSearch")) return { pageMatches: true, rows: [{ userId: USER_A }] };
+    const url = API + "?keyword=" + encodeURIComponent("美妆");
+    const requestId = host.request({ url });
+    const response = { requestId, type: "Fetch", frameId: "main-frame", loaderId: host.loader, response: { url, status: 429, mimeType: "application/json" } };
+    host.debuggerApi.emit("message", {}, "Network.responseReceived", { ...response, frameId: "foreign-frame" });
+    host.debuggerApi.emit("message", {}, "Network.responseReceived", { ...response, loaderId: "foreign-loader" });
+    assert.equal(host.service.getState("account-a").phase, "searching");
+    host.debuggerApi.emit("message", {}, "Network.responseReceived", response);
+    return { moved: false };
+  } });
   await api.service.search("account-a", { keyword: "美妆" });
   await api.service.waitForIdle("account-a");
-  assert.equal(api.service.getState("account-a").phase, "completed");
-  assert.equal(api.service.getState("account-a").creators.length, 1);
-});
-
-test("当前主页同主frame/loader的公开API限制立即暂停，不继续批量核验", async () => {
-  const api = fixture({
-    rows: [{ userId: USER_A }, { userId: USER_B }],
-    loadProfiles: true,
-    load: async (url, host) => {
-      const userId = data.profileId(url);
-      if (!userId) return;
-      const response = {
-        requestId: "profile-api", type: "Fetch", frameId: "main-frame", loaderId: host.loader,
-        response: { url: `${ORIGIN}/api/sns/web/v1/user_posted?user_id=${userId}`, status: 429, mimeType: "application/json" },
-      };
-      host.debuggerApi.emit("message", {}, "Network.responseReceived", { ...response, frameId: "foreign-frame" });
-      host.debuggerApi.emit("message", {}, "Network.responseReceived", { ...response, loaderId: "foreign-loader" });
-      assert.equal(host.service.getState("account-a").phase, "searching");
-      host.debuggerApi.emit("message", {}, "Network.responseReceived", response);
-    },
-  });
-  await api.service.search("account-a", { keyword: "美妆" });
-  await api.service.waitForIdle("account-a");
-  assert.equal(api.service.getState("account-a").phase, "paused");
+  const paused = api.service.getState("account-a");
+  assert.equal(paused.phase, "paused");
+  assert.match(paused.message, /平台限制/);
+  assert.deepEqual(paused.creators.map((creator) => creator.userId), [USER_A]);
   assert.equal(api.context.operation.active, false);
-  assert.equal(api.events.filter((event) => event.navigation && data.profileId(event.navigation)).length, 1);
   assert.equal(api.requests.filter((request) => request.command === "Network.getResponseBody").length, 0);
-  assert.equal(api.events.some((event) => event.stopped), false, "Platform restrictions pause automation without interrupting the original verification page");
+  assert.equal(api.events.some((event) => event.stopped), false);
 });

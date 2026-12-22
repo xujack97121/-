@@ -62,6 +62,7 @@ async function main() {
   const task = { kind: "notes", target: 20 };
   await expectInvoke(() => exposedApi.navigate("account-a", "https://www.xiaohongshu.com/"), "browser:navigate", { accountId: "account-a", url: "https://www.xiaohongshu.com/" });
   await expectInvoke(() => exposedApi.openNote("account-a", note), "browser:open-note", { accountId: "account-a", note });
+  await expectInvoke(() => exposedApi.noteCovers.get('account-a', { id: note.id, sources: [], file: 'ignored' }), 'note-covers:get', { accountId: 'account-a', id: note.id, sources: [], fromDetail: false });
   await expectInvoke(() => exposedApi.operateNote("account-a", task), "browser:operate-note", { accountId: "account-a", task });
   await expectInvoke(() => exposedApi.startTask("account-b", task), "browser:start-task", { accountId: "account-b", task });
   await expectInvoke(() => exposedApi.stopTask("account-b"), "browser:stop-task", { accountId: "account-b" });
