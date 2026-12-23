@@ -185,7 +185,7 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     const action = `document.querySelector('.panel-route:not([hidden]) button[aria-label="一键复刻：AI测试"]')`;
     await waitFor(() => evaluate(`!!${action}`), '一键复刻');
     await evaluate(`${action}.click()`);
-    const ready = `document.querySelector('#clone-title')?.value === '仿写标题' && document.querySelector('.clone-hero img')?.naturalWidth === 48`;
+    const ready = `!!document.querySelector('.clone-status[data-stage=done]') && document.querySelector('#clone-title')?.value === '仿写标题' && document.querySelector('.clone-hero img')?.naturalWidth === 48`;
     await waitFor(() => evaluate(ready), 'AI生成图片与文案');
     assert.equal(leftPath(), `/explore/${newId}`);
     assert.equal(visits.filter(pathname => pathname === `/explore/${newId}`).length, 1);
@@ -220,7 +220,7 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     await accountView.webContents.loadURL(note.link.replace(id, newId));
     const visitsBeforeStart = visits.length;
     await evaluate(`${start}.click()`);
-    await waitFor(() => evaluate(ready), '开始复刻使用之前同步的原稿');
+    await waitFor(() => evaluate(ready), '开始复刻使用之前同步的原稿，并保存完整图文');
     assert.equal(visits.length, visitsBeforeStart, '开始复刻不得再次导航');
     assert.equal(leftPath(), `/explore/${newId}`);
     assert.equal(await evaluate(`${editor}.value`), '我修改的正文');
