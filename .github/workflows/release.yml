@@ -78,7 +78,7 @@ jobs:
     name: macOS Apple Silicon
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -98,10 +98,13 @@ jobs:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
           CSC_NAME: ${{ vars.MAC_CSC_NAME }}
-      - name: Verify signed macOS update feed
+      - name: Verify Apple Silicon app and signed update feed
         env:
           SIGNING_NAME: ${{ vars.MAC_CSC_NAME }}
         run: |
+          lipo release/mac-arm64/*.app/Contents/MacOS/* -verify_arch arm64
+          lipo release/mac-arm64/*.app/Contents/Frameworks/"Electron Framework.framework/Electron Framework" -verify_arch arm64
+          codesign --verify --deep --strict release/mac-arm64/*.app
           if [ -n "$SIGNING_NAME" ]; then
             codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' release/mac-arm64/*.app
             node scripts/verify-update-assets.cjs release mac

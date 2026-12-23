@@ -16,6 +16,10 @@ assert.match(jobs.windows.steps.map((step) => step.run || "").join("\n"), /verif
 const assets = jobs.windows.steps.find((step) => step.uses?.startsWith("actions/upload-artifact")).with.path;
 assert.match(assets, /latest\.yml/);
 assert.match(assets, /blockmap/);
+const macSteps = jobs.macos.steps.map((step) => step.run || "").join("\n");
+assert.match(macSteps, /lipo .*Contents\/MacOS\/.* -verify_arch arm64/);
+assert.match(macSteps, /lipo .*Electron Framework.* -verify_arch arm64/);
+assert.match(macSteps, /codesign --verify --deep --strict/);
 const publish = jobs.release.steps.at(-1).run;
 assert.match(publish, /--draft/);
 assert.match(publish, /--draft=false --latest/);
