@@ -35,7 +35,9 @@ const ai = Object.freeze({
   getSettings: () => ipcRenderer.invoke("ai:get-settings"),
   saveSettings: (settings = {}) => ipcRenderer.invoke("ai:save-settings", settings),
   testConnection: () => ipcRenderer.invoke("ai:test-connection"),
-  listModels: () => ipcRenderer.invoke("ai:list-models"),
+  listModels: (draft) => ipcRenderer.invoke("ai:list-models", draft === undefined ? undefined : {
+    baseUrl: draft?.baseUrl, apiKey: draft?.apiKey,
+  }),
   analyze: (request) => ipcRenderer.invoke("ai:analyze", request),
   cancel: (requestId) => ipcRenderer.invoke("ai:cancel", { requestId }),
   onProgress: (callback) => subscribe("ai:progress", callback),

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, session } = require('electron');
 
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'global-model-settings-')));
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
@@ -48,7 +48,58 @@ async function run() {
   await click(entry);
   await click('#settings-tab-image');
   await waitFor(() => evaluate(`document.querySelector('#ai-model-name')?.value === 'fixture-image'`), '恢复已保存的生图模型');
-  console.log('PASS: isolated desktop settings opened, independent drafts and saved image configuration verified without model calls');
+  const requests = [];
+  session.defaultSession.protocol.handle('https', request => {
+    requests.push([request.method, request.url, request.headers.get('Authorization')]);
+    if (request.headers.get('Authorization') === 'Bearer invalid-key') {
+      return Response.json({ error: { message: 'Invalid API Key: invalid-key' } }, { status: 401 });
+    }
+    return Response.json({ data: [{ id: 'available-model' }] });
+  });
+  await click('#settings-tab-ai');
+  const address = '#settings-panel-ai .ai-setting-field input';
+  const canFetch = () => evaluate("document.querySelector('.ai-fetch-models').matches(':enabled')");
+  const fetchCatalog = async () => {
+    await click('.ai-fetch-models');
+    await waitFor(() => evaluate("!!document.querySelector('.ai-model-option input[value=available-model]')"), '获取模型列表');
+  };
+  await fill('#ai-model-name', '');
+  await fill(address, 'https://catalog.example.test/v1/chat/completions');
+  assert.equal(await canFetch(), false, 'Remote services need a key');
+  await fill('#ai-api-key', 'temporary-key');
+  assert.equal(await canFetch(), true, 'A URL and API key must suffice without a model or save');
+  assert.equal(await evaluate("document.querySelector('.app-settings-modal footer .primary').disabled"), true);
+  assert.equal(await evaluate("document.querySelector('.app-settings-modal footer .button:not(.primary)').disabled"), true);
+  await fetchCatalog();
+  assert.deepEqual(requests, [['GET', 'https://catalog.example.test/v1/models', 'Bearer temporary-key']]);
+  assert.equal(await evaluate('collectorDesktop.ai.getSettings().then(settings => settings.hasApiKey)'), false);
+  assert.equal(await evaluate("document.querySelector('#ai-model-name').value"), '');
+  await fill('#ai-api-key', 'new-key');
+  assert.equal(await evaluate("!!document.querySelector('.ai-model-catalog')"), false);
+  await fetchCatalog();
+  await click('.ai-model-option input');
+  assert.equal(await evaluate("document.querySelector('#ai-model-name').value"), 'available-model');
+  await click('.app-settings-modal footer .primary');
+  await waitFor(() => evaluate("!!document.querySelector('.ai-key-masked')"), '保存所选模型');
+  await fill('#ai-model-name', '');
+  await fetchCatalog();
+  assert.deepEqual(requests.at(-1), ['GET', 'https://catalog.example.test/v1/models', 'Bearer new-key']);
+  await fill(address, 'https://different.example.test/v1');
+  assert.equal(await canFetch(), false, 'Saved key must not be reused on a different site');
+  assert.equal(await evaluate("!!document.querySelector('.ai-model-catalog')"), false);
+  await click('.ai-key-action');
+  await fill('#ai-api-key', 'invalid-key');
+  await click('.ai-fetch-models');
+  await waitFor(() => evaluate("document.querySelector('.ai-model-catalog-error')?.textContent.includes('401')"), '密钥错误');
+  assert.equal(await evaluate("document.querySelector('.ai-model-catalog-error').textContent.includes('invalid-key')"), false);
+  await fill('#ai-model-name', 'manual-model');
+  assert.equal(await evaluate("document.querySelector('.app-settings-modal footer .primary').disabled"), false);
+  await fill('#ai-api-key', 'different-key');
+  await fetchCatalog();
+  assert.deepEqual(requests.at(-1), ['GET', 'https://different.example.test/v1/models', 'Bearer different-key']);
+  assert.equal(await evaluate('collectorDesktop.ai.getSettings().then(settings => settings.baseUrl)'), 'https://catalog.example.test/v1/chat/completions');
+  assert.equal(requests.length, 5);
+  console.log('PASS: isolated image and LLM drafts, model discovery before saving, selection, saved-key and origin isolation');
 }
 
 require('../../backend/main.cjs');

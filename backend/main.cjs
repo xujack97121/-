@@ -789,9 +789,9 @@ ipcMain.handle("ai:test-connection", (event) => {
   assertMainRenderer(event);
   return requireAiService().testConnection();
 });
-ipcMain.handle("ai:list-models", (event) => {
+ipcMain.handle("ai:list-models", (event, draft) => {
   assertMainRenderer(event);
-  return requireAiService().listModels();
+  return requireAiService().listModels(draft);
 });
 for (const [channel, method] of [["get-settings", "getSettings"], ["save-settings", "saveSettings"], ["list-models", "listModels"]]) {
   ipcMain.handle(`image-model:${channel}`, (event, payload) => {

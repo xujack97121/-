@@ -26,11 +26,15 @@ function settingsDraftOf(settings = {}) {
   };
 }
 
-function providerOriginOf(baseUrl) {
+function providerAddress(baseUrl) {
   try {
-    return new URL(String(baseUrl || "").trim()).origin;
+    const url = new URL(String(baseUrl || "").trim());
+    const local = ["localhost", "[::1]"].includes(url.hostname) || /^127(?:\.\d{1,3}){3}$/.test(url.hostname);
+    if (url.username || url.password || url.search || url.hash) return null;
+    if (url.protocol !== "https:" && !(local && url.protocol === "http:")) return null;
+    return { origin: url.origin, local };
   } catch {
-    return "";
+    return null;
   }
 }
 
@@ -71,20 +75,18 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
   const dialogRef = useRef(null);
   const closeRef = useRef(null);
   const dirty = hasChanges({ settings, draft });
-  const providerDirty = draft.baseUrl.trim() !== String(settings?.baseUrl || "").trim()
-    || draft.wireApi !== (settings?.wireApi === "responses" ? "responses" : "chat_completions")
-    || Boolean(draft.apiKey.trim())
-    || draft.clearApiKey;
+  const imageProviderDirty = image && (draft.baseUrl.trim() !== String(settings?.baseUrl || "").trim()
+    || Boolean(draft.apiKey.trim()) || draft.clearApiKey);
   const configured = aiSettingsConfigured(settings);
   const endpointPreview = aiEndpointPreview(draft.baseUrl, draft.wireApi);
-  const savedProviderOrigin = providerOriginOf(settings?.baseUrl);
-  const draftProviderOrigin = providerOriginOf(draft.baseUrl);
-  const endpointOriginChanged = Boolean(settings?.hasApiKey && savedProviderOrigin && draftProviderOrigin && savedProviderOrigin !== draftProviderOrigin);
-  const canTestDraft = Boolean(draft.baseUrl.trim() && draft.model.trim()
-    && !draft.clearApiKey
-    && (draft.apiKey.trim() || (settings?.hasApiKey && !endpointOriginChanged) || (settings?.apiKeyRequired === false && !endpointOriginChanged)));
+  const savedProvider = providerAddress(settings?.baseUrl);
+  const provider = providerAddress(draft.baseUrl);
+  const endpointOriginChanged = Boolean(settings?.hasApiKey && provider && savedProvider?.origin !== provider.origin);
+  const canReuseKey = settings?.hasApiKey && !endpointOriginChanged && !draft.replaceApiKey;
+  const providerReady = Boolean(provider && !draft.clearApiKey && (draft.apiKey.trim() || canReuseKey || provider.local));
+  const canTestDraft = Boolean(providerReady && draft.model.trim());
   let keyStatusKind = "empty";
-  let keyStatusText = settings?.apiKeyRequired === false ? "未配置（可选）" : "未配置";
+  let keyStatusText = provider?.local ? "未配置（可选）" : "未配置";
   if (draft.clearApiKey) {
     keyStatusKind = "warning";
     keyStatusText = "保存后清除";
@@ -104,14 +106,15 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
     ? availableModels.filter((entry) => `${entry?.id || ""} ${entry?.ownedBy || ""}`.toLowerCase().includes(normalizedQuery))
     : availableModels;
   const visibleModels = filteredModels.slice(0, 300);
-  const canLoadModels = Boolean(settings?.baseUrl && (settings?.hasApiKey || settings?.apiKeyRequired === false) && !providerDirty && !busy && !modelCatalog?.busy);
-  const loadModelsTitle = providerDirty
-    ? "请先保存服务地址、接口协议或 API Key 的修改"
-    : !settings?.baseUrl
-      ? "请先保存服务地址"
-      : settings?.apiKeyRequired !== false && !settings?.hasApiKey
-        ? "请先保存 API Key"
-        : "从已保存的中转站获取模型列表";
+  const canLoadModels = providerReady && !imageProviderDirty && !busy && !modelCatalog?.busy;
+  const loadModelsTitle = !provider ? "请填写有效的服务地址"
+    : draft.clearApiKey ? "请先取消清除 API Key"
+    : !providerReady ? "请填写 API Key"
+    : imageProviderDirty ? "请先保存生图服务地址和 API Key"
+    : "获取当前服务的可用模型，无需填写模型 ID";
+  const loadModels = () => onLoadModels(image ? undefined : {
+    baseUrl: draft.baseUrl.trim(), apiKey: draft.apiKey.trim() || undefined,
+  });
 
   const close = () => {
     if (modalBusy) return;
@@ -177,25 +180,69 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
             <input value={draft.baseUrl} onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))} placeholder="https://api.example.com" autoComplete="off" />
             <small>{image ? '填写兼容图像接口的服务根地址或 /v1 地址；模型列表为可选功能，也可手填模型 ID。' : '可填写根域名、/v1 地址或完整接口地址；根域名会自动补全 /v1。'}</small>
           </label>
-          {!image && <><fieldset className="ai-wire-api-field">
-            <legend>接口协议</legend>
-            <div className="ai-wire-api-options">
-              <button className={draft.wireApi === "responses" ? "active" : ""} type="button" onClick={() => setDraft((current) => ({ ...current, wireApi: "responses" }))}>Responses API</button>
-              <button className={draft.wireApi === "chat_completions" ? "active" : ""} type="button" onClick={() => setDraft((current) => ({ ...current, wireApi: "chat_completions" }))}>Chat Completions</button>
+          <div className="ai-setting-field ai-api-key-field">
+            <div className="ai-setting-label-row">
+              <label htmlFor="ai-api-key">API Key</label>
+              <span className={"ai-key-status " + keyStatusKind}>
+                {keyStatusKind === "saved" ? <IconCircleCheck size={13} /> : keyStatusKind === "warning" ? <IconAlertCircle size={13} /> : <IconShieldLock size={13} />}
+                {keyStatusText}
+              </span>
             </div>
-            <small>按中转站提供的 wire_api 选择；wire_api = responses 时选择 Responses API。</small>
-          </fieldset>
-          <div className="ai-endpoint-preview"><span>实际请求地址</span><output>{endpointPreview}</output></div></>}
+            {settings?.hasApiKey && !draft.replaceApiKey && !draft.clearApiKey ? (
+              <div className="ai-key-control">
+                <input id="ai-api-key" className="ai-key-masked" type="text" value="••••••••••••••••" readOnly aria-label="已安全保存的 API Key" />
+                <button className="ai-key-action" type="button" onClick={() => setDraft((current) => ({ ...current, replaceApiKey: true, apiKey: "", clearApiKey: false }))}>
+                  <IconRefresh size={14} />更换 Key
+                </button>
+              </div>
+            ) : (
+              <div className="ai-key-control">
+                <input
+                  id="ai-api-key"
+                  type="password"
+                  value={draft.apiKey}
+                  onChange={(event) => setDraft((current) => ({ ...current, apiKey: event.target.value, replaceApiKey: true, clearApiKey: false }))}
+                  placeholder={settings?.hasApiKey ? "输入新的 API Key" : provider?.local ? "本机服务可留空" : "输入 API Key"}
+                  autoComplete="new-password"
+                />
+                {settings?.hasApiKey && !draft.clearApiKey && (
+                  <button className="ai-key-action" type="button" onClick={() => setDraft((current) => ({ ...current, replaceApiKey: false, apiKey: "", clearApiKey: false }))}>
+                    <IconX size={14} />取消更换
+                  </button>
+                )}
+              </div>
+            )}
+            <small>
+              {draft.clearApiKey
+                ? "点击保存设置后才会清除；直接关闭窗口不会删除密钥。"
+                : draft.replaceApiKey && settings?.hasApiKey
+                  ? "输入新 Key 并保存后会覆盖原密钥；取消更换则继续使用原密钥。"
+                  : settings?.hasApiKey
+                    ? "为保护密钥，已保存内容不会回显；关闭窗口或重启程序后仍会继续使用。"
+                    : provider?.local
+                      ? "本机回环服务不强制要求密钥；如服务自身要求认证，可在此填写。"
+                      : "密钥加密保存于本机，只交给桌面主进程，不会返回分析页面。"}
+            </small>
+          </div>
+          {endpointOriginChanged && !draft.apiKey.trim() && !draft.clearApiKey && (
+            <div className="ai-settings-warning"><IconAlertCircle size={15} />中转站的域名、协议或端口已改变。为避免把旧 Key 发送给其他站点，保存时会清除旧 Key；请先点击“更换 Key”并输入新密钥。</div>
+          )}
+          {settings?.hasApiKey && (
+            <label className="ai-clear-key">
+              <input type="checkbox" checked={draft.clearApiKey} onChange={(event) => setDraft((current) => ({ ...current, clearApiKey: event.target.checked, replaceApiKey: false, apiKey: "" }))} />
+              <IconTrash size={14} />保存设置时清除已保存的 API Key
+            </label>
+          )}
           <div className="ai-setting-field ai-model-setting-field">
             <div className="ai-setting-label-row">
               <label htmlFor="ai-model-name">模型</label>
-              <button className="ai-fetch-models" type="button" onClick={onLoadModels} disabled={!canLoadModels} title={loadModelsTitle}>
+              <button className="ai-fetch-models" type="button" onClick={loadModels} disabled={!canLoadModels} title={loadModelsTitle}>
                 {modelCatalog?.busy ? <IconLoader2 className="spin" size={14} /> : <IconRefresh size={14} />}
                 {modelCatalog?.busy ? "正在获取" : "获取模型列表"}
               </button>
             </div>
             <input id="ai-model-name" value={draft.model} onChange={(event) => setDraft((current) => ({ ...current, model: event.target.value }))} placeholder="填写服务商提供的模型名称" autoComplete="off" />
-            <small>保留手动输入；模型列表使用已保存的中转地址和 API Key 获取。</small>
+            <small>{image ? '模型列表使用已保存的生图地址和 API Key 获取。' : '填好服务地址和 API Key 即可获取列表，无需先保存。也可手动输入模型 ID。'}</small>
           </div>
           {(modelCatalog?.busy || modelCatalog?.loaded || modelCatalog?.error) && (
             <section className="ai-model-catalog" aria-label="中转站模型列表" aria-live="polite">
@@ -232,6 +279,15 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
               {modelCatalog?.endpointUrl && <small className="ai-model-catalog-source">来源：{modelCatalog.endpointUrl}</small>}
             </section>
           )}
+          {!image && <><fieldset className="ai-wire-api-field">
+            <legend>接口协议</legend>
+            <div className="ai-wire-api-options">
+              <button className={draft.wireApi === "responses" ? "active" : ""} type="button" onClick={() => setDraft((current) => ({ ...current, wireApi: "responses" }))}>Responses API</button>
+              <button className={draft.wireApi === "chat_completions" ? "active" : ""} type="button" onClick={() => setDraft((current) => ({ ...current, wireApi: "chat_completions" }))}>Chat Completions</button>
+            </div>
+            <small>按中转站提供的 wire_api 选择；wire_api = responses 时选择 Responses API。</small>
+          </fieldset>
+          <div className="ai-endpoint-preview"><span>实际请求地址</span><output>{endpointPreview}</output></div></>}
           {!image && <label className="ai-setting-field">
             <span>推理强度</span>
             <select value={draft.reasoningEffort} onChange={(event) => setDraft((current) => ({ ...current, reasoningEffort: event.target.value }))}>
@@ -244,59 +300,6 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
             </select>
             <small>对应 model_reasoning_effort；强度越高通常耗时越长。</small>
           </label>}
-          <div className="ai-setting-field ai-api-key-field">
-            <div className="ai-setting-label-row">
-              <label htmlFor="ai-api-key">API Key</label>
-              <span className={"ai-key-status " + keyStatusKind}>
-                {keyStatusKind === "saved" ? <IconCircleCheck size={13} /> : keyStatusKind === "warning" ? <IconAlertCircle size={13} /> : <IconShieldLock size={13} />}
-                {keyStatusText}
-              </span>
-            </div>
-            {settings?.hasApiKey && !draft.replaceApiKey && !draft.clearApiKey ? (
-              <div className="ai-key-control">
-                <input id="ai-api-key" className="ai-key-masked" type="text" value="••••••••••••••••" readOnly aria-label="已安全保存的 API Key" />
-                <button className="ai-key-action" type="button" onClick={() => setDraft((current) => ({ ...current, replaceApiKey: true, apiKey: "", clearApiKey: false }))}>
-                  <IconRefresh size={14} />更换 Key
-                </button>
-              </div>
-            ) : (
-              <div className="ai-key-control">
-                <input
-                  id="ai-api-key"
-                  type="password"
-                  value={draft.apiKey}
-                  onChange={(event) => setDraft((current) => ({ ...current, apiKey: event.target.value, replaceApiKey: true, clearApiKey: false }))}
-                  placeholder={settings?.hasApiKey ? "输入新的 API Key" : settings?.apiKeyRequired === false ? "本机服务可留空" : "输入 API Key"}
-                  autoComplete="new-password"
-                />
-                {settings?.hasApiKey && !draft.clearApiKey && (
-                  <button className="ai-key-action" type="button" onClick={() => setDraft((current) => ({ ...current, replaceApiKey: false, apiKey: "", clearApiKey: false }))}>
-                    <IconX size={14} />取消更换
-                  </button>
-                )}
-              </div>
-            )}
-            <small>
-              {draft.clearApiKey
-                ? "点击保存设置后才会清除；直接关闭窗口不会删除密钥。"
-                : draft.replaceApiKey && settings?.hasApiKey
-                  ? "输入新 Key 并保存后会覆盖原密钥；取消更换则继续使用原密钥。"
-                  : settings?.hasApiKey
-                    ? "为保护密钥，已保存内容不会回显；关闭窗口或重启程序后仍会继续使用。"
-                    : settings?.apiKeyRequired === false
-                      ? "本机回环服务不强制要求密钥；如服务自身要求认证，可在此填写。"
-                      : "密钥加密保存于本机，只交给桌面主进程，不会返回分析页面。"}
-            </small>
-          </div>
-          {endpointOriginChanged && !draft.apiKey.trim() && !draft.clearApiKey && (
-            <div className="ai-settings-warning"><IconAlertCircle size={15} />中转站的域名、协议或端口已改变。为避免把旧 Key 发送给其他站点，保存时会清除旧 Key；请先点击“更换 Key”并输入新密钥。</div>
-          )}
-          {settings?.hasApiKey && (
-            <label className="ai-clear-key">
-              <input type="checkbox" checked={draft.clearApiKey} onChange={(event) => setDraft((current) => ({ ...current, clearApiKey: event.target.checked, replaceApiKey: false, apiKey: "" }))} />
-              <IconTrash size={14} />保存设置时清除已保存的 API Key
-            </label>
-          )}
           <div className="ai-privacy-note">
             <IconShieldLock size={19} stroke={1.6} />
             {image ? <p><strong>参考图编辑 · Images Edits</strong>保存设置不调用模型。每张图单独发送原图和配图要求，所有账号合计最多同时生成 3 张。请选用支持参考图并返回 b64_json 的模型。</p> : <p><strong>发送范围</strong>复刻时发送笔记标题、正文与话题。运行分析时发送笔记标题和评论正文。不会附带账号 ID、昵称或原始链接。{draft.wireApi === "responses" ? "Responses API 请求使用 store = false。" : "服务端留存策略以中转站为准。"}</p>}
@@ -345,7 +348,11 @@ function useModelSettings(aiApi, onSaved) {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [aiApi]);
-  const loadAiModels = async () => {
+  useEffect(() => {
+    setAiModelCatalog(emptyAiModelCatalog());
+    setAiModelQuery("");
+  }, [aiSettingsDraft.baseUrl, aiSettingsDraft.apiKey, aiSettingsDraft.replaceApiKey, aiSettingsDraft.clearApiKey]);
+  const loadAiModels = async (provider) => {
     if (!aiApi?.listModels) {
       setAiModelCatalog({ ...emptyAiModelCatalog(), loaded: true, error: "当前桌面程序暂未提供模型列表能力，可继续手动填写模型名称。" });
       return;
@@ -355,7 +362,7 @@ function useModelSettings(aiApi, onSaved) {
     setAiModelQuery("");
     setAiModelCatalog({ ...emptyAiModelCatalog(), busy: true });
     try {
-      const response = await aiApi.listModels();
+      const response = await aiApi.listModels(provider);
       const models = Array.isArray(response?.models)
         ? response.models.filter((entry) => entry && typeof entry.id === "string" && entry.id.trim())
         : [];
@@ -382,20 +389,13 @@ function useModelSettings(aiApi, onSaved) {
     };
     if (aiSettingsDraft.clearApiKey) payload.apiKey = "";
     else if (aiSettingsDraft.apiKey.trim()) payload.apiKey = aiSettingsDraft.apiKey.trim();
-    const catalogSourceChanged = payload.baseUrl !== String(aiSettings?.baseUrl || "").trim()
-      || payload.wireApi !== (aiSettings?.wireApi === "responses" ? "responses" : "chat_completions")
-      || Object.hasOwn(payload, "apiKey");
     const saved = await aiApi.saveSettings(payload);
-    const originChanged = Boolean(providerOriginOf(payload.baseUrl) && providerOriginOf(aiSettings?.baseUrl) && providerOriginOf(payload.baseUrl) !== providerOriginOf(aiSettings?.baseUrl));
+    const originChanged = providerAddress(payload.baseUrl)?.origin !== providerAddress(aiSettings?.baseUrl)?.origin;
     const fallbackHasApiKey = Object.hasOwn(payload, "apiKey") ? Boolean(payload.apiKey) : originChanged ? false : Boolean(aiSettings?.hasApiKey);
     const { apiKey: _apiKey, ...publicPayload } = payload;
     const nextSettings = saved || { ...aiSettings, ...publicPayload, hasApiKey: fallbackHasApiKey };
     setAiSettings(nextSettings);
     setAiSettingsDraft(settingsDraftOf(nextSettings));
-    if (catalogSourceChanged) {
-      setAiModelCatalog(emptyAiModelCatalog());
-      setAiModelQuery("");
-    }
     if (!nextSettings.model) setAiSettingsResult("服务地址已保存。可获取模型列表或手填生图模型名称，然后再次保存。");
     else if (Object.hasOwn(payload, "apiKey") && !payload.apiKey) setAiSettingsResult("设置已保存，API Key 已清除。");
     else if (nextSettings.hasApiKey) setAiSettingsResult("设置已保存，API Key 已加密保留，关闭或重启后仍会继续使用。");

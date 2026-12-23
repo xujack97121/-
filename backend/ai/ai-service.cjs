@@ -1201,16 +1201,23 @@ class AiService {
 
   async _credentials() {
     const settings = await this._loadSettings();
-    if (this.imageProfile && !settings.baseUrl) throw new AiServiceError("INVALID_SETTINGS", "请先保存生图服务地址");
-    if (!settings.encryptedApiKey) {
-      if (!apiKeyRequired(settings.baseUrl)) return { settings, apiKey: "" };
-      throw new AiServiceError("API_KEY_MISSING", "请先配置 AI 服务 API Key");
+    return { settings, apiKey: this._resolveApiKey(settings, settings.baseUrl) };
+  }
+
+  _resolveApiKey(settings, baseUrl, draftKey) {
+    if (this.imageProfile && !baseUrl) throw new AiServiceError("INVALID_SETTINGS", "请先保存生图服务地址");
+    const canReuseKey = draftKey === undefined && settings.encryptedApiKey && settings.baseUrl
+      && new URL(baseUrl).origin === new URL(settings.baseUrl).origin;
+    if (!canReuseKey) {
+      const apiKey = compactText(draftKey, MAX_API_KEY_LENGTH);
+      if (!apiKey && apiKeyRequired(baseUrl)) throw new AiServiceError("API_KEY_MISSING", "请先配置 AI 服务 API Key");
+      return apiKey;
     }
     if (!this.encryptionAvailable()) throw new AiServiceError("ENCRYPTION_UNAVAILABLE", "当前系统无法解密已保存的 API Key");
     try {
       const apiKey = this.safeStorage.decryptString(Buffer.from(settings.encryptedApiKey, "base64"));
       if (!apiKey) throw new Error("empty key");
-      return { settings, apiKey };
+      return apiKey;
     } catch (error) {
       throw new AiServiceError("DECRYPTION_FAILED", "已保存的 API Key 无法解密，请重新配置", { cause: error });
     }
@@ -1588,9 +1595,14 @@ class AiService {
     };
   }
 
-  async listModels() {
-    const { settings, apiKey } = await this._credentials();
-    const endpoint = modelsUrl(settings.baseUrl);
+  async listModels(draft) {
+    const settings = await this._loadSettings();
+    if (draft !== undefined && (typeof draft?.baseUrl !== "string" || !draft.baseUrl.trim())) {
+      throw new AiServiceError("INVALID_SETTINGS", "请填写 AI 服务地址");
+    }
+    const baseUrl = draft === undefined ? settings.baseUrl : normalizeBaseUrl(draft.baseUrl);
+    const apiKey = this._resolveApiKey(settings, baseUrl, draft?.apiKey);
+    const endpoint = modelsUrl(baseUrl);
     const controller = new AbortController();
     let timedOut = false;
     const timeout = setTimeout(() => {
@@ -1639,7 +1651,7 @@ class AiService {
       if (providerError) throw new AiServiceError("PROVIDER_ERROR", `获取模型列表失败：${providerError}`);
       const models = normalizeModelList(payload);
       return {
-        baseUrl: settings.baseUrl,
+        baseUrl,
         endpointUrl: endpoint,
         models,
         fetchedAt: this.now(),

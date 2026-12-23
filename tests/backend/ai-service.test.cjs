@@ -446,6 +446,17 @@ async function main() {
     },
     now: () => 42_000,
   });
+  const draftCatalog = await modelListService.listModels({
+    baseUrl: " https://draft.example.com/v1/responses ", apiKey: " draft-only-key ",
+  });
+  assert.equal(draftCatalog.endpointUrl, "https://draft.example.com/v1/models");
+  assert.equal(draftCatalog.models[0].id, "gpt-compatible-large");
+  assert.equal(modelListRequests[0].options.headers.Authorization, "Bearer draft-only-key");
+  assert.equal(modelListRequests[0].options.method, "GET");
+  assert.equal(Object.hasOwn(modelListRequests[0].options, "body"), false);
+  assert.equal((await modelListService.getSettings()).hasApiKey, false);
+  await assert.rejects(fs.stat(modelListService.filePath), { code: "ENOENT" });
+  modelListRequests.length = 0;
   await modelListService.saveSettings({
     baseUrl: "https://relay.example.com",
     model: "gpt-compatible-large",
@@ -471,6 +482,27 @@ async function main() {
   assert.equal(modelListRequests[0].options.credentials, "omit");
   assert.equal(modelListRequests[0].options.cache, "no-store");
   assert.equal(modelListRequests[0].options.redirect, "error");
+
+  const savedModelSettings = await fs.readFile(modelListService.filePath, "utf8");
+  for (const draft of [
+    { baseUrl: "", apiKey: "draft-only-key" },
+    { baseUrl: "http://relay.example.com", apiKey: "draft-only-key" },
+    { baseUrl: "https://relay.example.com?token=test", apiKey: "draft-only-key" },
+    { baseUrl: "https://relay.example.com", apiKey: " " },
+    { baseUrl: "https://other.example.com/v1" },
+    { baseUrl: "https://relay.example.com:8443/v1" },
+  ]) await assert.rejects(modelListService.listModels(draft), /服务地址|HTTPS|API Key/);
+  assert.equal(modelListRequests.length, 1);
+  await modelListService.listModels({ baseUrl: "https://relay.example.com/alternate/v1" });
+  assert.equal(modelListRequests.at(-1).url, "https://relay.example.com/alternate/v1/models");
+  assert.equal(modelListRequests.at(-1).options.headers.Authorization, "Bearer model-list-secret");
+  await modelListService.listModels({ baseUrl: "https://other.example.com", apiKey: "replacement-key" });
+  assert.equal(modelListRequests.at(-1).options.headers.Authorization, "Bearer replacement-key");
+  await modelListService.listModels({ baseUrl: "http://localhost:11434" });
+  assert.equal(modelListRequests.at(-1).options.headers.Authorization, undefined);
+  assert.equal(await fs.readFile(modelListService.filePath, "utf8"), savedModelSettings);
+  assert.deepEqual(await modelListService.listModels(), modelCatalog);
+  assert.equal(modelListRequests.at(-1).options.headers.Authorization, "Bearer model-list-secret");
 
   modelListService.fetchImpl = async () => rawResponse(JSON.stringify({ error: { message: "invalid model-list-secret" } }), { contentType: "application/json" });
   await assert.rejects(modelListService.listModels(), (error) => {
