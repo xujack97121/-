@@ -89,10 +89,13 @@ async function run() {
   await waitFor(() => evaluate(`!!document.querySelector('.context-menu')`), '卡片右键菜单');
   await evaluate(`document.querySelector('.context-menu button:nth-child(2)').click()`);
   assert.equal(await evaluate(`${gallery}.querySelectorAll('.is-selected').length`), 0);
-  const mainWindow = BrowserWindow.getAllWindows()[0];
   for (const width of [1440, 980]) {
-    mainWindow.setSize(width, 860);
-    await waitFor(() => evaluate(`innerWidth === ${width}`), '测试窗口大小');
+    const viewSize = { width, height: 860 };
+    contents.enableDeviceEmulation({
+      screenPosition: 'desktop', screenSize: viewSize, viewPosition: { x: 0, y: 0 },
+      deviceScaleFactor: 0, viewSize, scale: 1,
+    });
+    await waitFor(() => evaluate(`innerWidth === ${width}`), `测试页面宽度 ${width}`);
     assert.ok(await evaluate(`getComputedStyle(${gallery}.querySelector('.note-grid')).gridTemplateColumns.split(' ').length >= 2 && ${gallery}.scrollWidth <= ${gallery}.clientWidth + 1`));
     await waitFor(() => evaluate(`(() => {
       const cards = Array.from(${gallery}.querySelectorAll('article'), card => card.getBoundingClientRect());
@@ -105,6 +108,7 @@ async function run() {
   const leftPath = () => new URL(accountView.webContents.getURL()).pathname;
   await waitFor(() => evaluate(`!!${cloneButton}`), '搜索结果卡片');
   if (process.env.XHS_TEST_SCREENSHOTS) fs.writeFileSync(path.join(process.env.XHS_TEST_SCREENSHOTS, 'gallery.png'), (await contents.capturePage()).toPNG());
+  contents.disableDeviceEmulation();
   assert.equal(leftPath(), `/explore/${missingId}`);
   await evaluate(`${cloneButton}.click()`);
   const editor = `document.querySelector('.clone-panel textarea')`;

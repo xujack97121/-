@@ -7,6 +7,7 @@ if [[ -n "${CI:-}" ]]; then
     : "${CSC_NAME:?配置签名证书的名称或指纹}"
     "$builder" --mac dmg zip --arm64 --publish never -c.mac.identity="$CSC_NAME" -c.forceCodeSigning=true
   else
+    unset CSC_LINK CSC_KEY_PASSWORD CSC_NAME
     "$builder" --mac dmg --arm64 --publish never
   fi
   exit 0
