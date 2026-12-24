@@ -58,6 +58,13 @@ assert.equal(mergeCreatorSnapshot(recovered, { accountId: "a", phase: "idle" }, 
 assert.equal(mergeCreatorSnapshot(current, { ...current, runId: "new-run", revision: 1, creators: [] }, { accountId: "a", allowNewRun: true }).runId, "new-run");
 assert.equal(mergeCreatorSnapshot(current, { ...current, revision: 6, phase: "completed" }, { accountId: "a" }).active, false);
 const restored = restoreCreatorState({ keyword: "护肤", snapshot: current });
+const paused = { ...current, phase: "paused", active: false, message: "页面响应超时，请检查账号页面后重试" };
+const restarted = restoreCreatorState({ keyword: "配音", preset: "custom", minFollowers: "500", maxFollowers: "10000", limit: 100, snapshot: paused });
+assert.equal(restarted.snapshot.phase, "stopped");
+assert.equal(restarted.snapshot.message, "上次查找已中断，可重新查找");
+assert.deepEqual(restarted.snapshot.creators, current.creators);
+assert.deepEqual(validateCreatorSearch(restarted).query, { keyword: "配音", minFollowers: 500, maxFollowers: 10000, limit: 100 });
+assert.equal(mergeCreatorSnapshot(restarted.snapshot, paused, { accountId: "a", allowNewRun: true }).phase, "paused");
 const candidates = ["pending", "insufficient", "rejected", "matched"].map((outcome) => ({ ...creator, outcome }));
 const oldSnapshot = { ...current, creators: [], checkingId: userId, candidateCards: candidates };
 const early = normalizeCreatorSnapshot(oldSnapshot);

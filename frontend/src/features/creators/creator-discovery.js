@@ -111,7 +111,8 @@ export function normalizeCreatorState(raw = {}) {
 export function restoreCreatorState(raw) {
   const state = normalizeCreatorState(raw);
   const saved = raw?.snapshot;
-  if (state.snapshot.phase === "searching") {
+  // A saved task page belongs to the previous process. A live worker can still restore its state via getState.
+  if (state.snapshot.phase === "searching" || state.snapshot.phase === "paused") {
     state.snapshot = { ...state.snapshot, phase: "stopped", active: false, message: "上次查找已中断，可重新查找" };
   } else if (saved?.relevanceVersion || saved?.stage || saved?.needsRecheck || saved?.candidateCards) {
     state.snapshot.phase = state.snapshot.creators.length ? "completed" : "idle";
