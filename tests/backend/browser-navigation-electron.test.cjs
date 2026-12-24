@@ -37,11 +37,10 @@ function fixtureResponse(request, origin, platform, label) {
     return new Response("", { status: 302, headers: { Location: origin + "/explore?relay=1" } });
   if (platform === "xhs" && url.pathname === "/explore" && url.searchParams.has("relay")) {
     return new Response(`<script>
-      fetch('/api/sns/web/v1/search/notes?source=wrong');
-      setTimeout(() => {
+      fetch('/api/sns/web/v1/search/notes?source=wrong').then(response => response.json()).then(() => {
         history.replaceState({}, '', '/search_result?source=web&keyword=relay');
         fetch('/api/sns/web/v1/search/notes?source=expected');
-      }, 140);
+      });
     </script>`, { headers: { "Content-Type": "text/html" } });
   }
   if (platform === "xhs" && url.pathname === "/search_result") {
@@ -192,12 +191,14 @@ async function main() {
       assert.ok(redirects.some((item) => item.url.startsWith("http://www.xiaohongshu.com/") && item.mainFrame && !item.prevented));
       assert.equal(insecureRequests.length, 0, "HTTP redirects are upgraded before any plaintext request");
       const relayStart = messages.length;
+      const requestStart = requests.length;
       const relay = await api.startTask(context, { kind: "notes", url: origin + "/search_result/?keyword=relay", target: 100 });
       assert.equal(relay.active, true);
       assert.equal(context.capture.pendingStartRunId, "");
       assert.equal(new URL(contents.getURL()).searchParams.get("keyword"), "relay");
       const relayed = () => messages.slice(relayStart).filter((item) => item.channel === "collector:capture" && item.payload.runId === relay.runId);
       await waitFor(() => relayed().length);
+      assert.deepEqual(requests.slice(requestStart).map(value => new URL(value).searchParams.get("source")).filter(Boolean), ["wrong", "expected"]);
       assert.deepEqual(relayed().map((item) => new URL(item.payload.url).searchParams.get("source")), ["expected"]);
       assert.ok(!messages.slice(relayStart).some((item) => item.payload.phase === "error"));
       await contents.executeJavaScript("history.pushState({}, '', '/search_result?keyword=different')");
