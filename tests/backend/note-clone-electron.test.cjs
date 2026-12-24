@@ -66,7 +66,7 @@ async function run() {
     { ...note, id: missingId, title: '旧记录没有图片', source: '搜索', link: note.link.replace(id, missingId), likes: null },
     { ...note, id: '65a200000000000000000005', title: '缩略图已失效', source: '搜索', coverUrl: 'https://fixture.xhscdn.com/expired', link: '' },
     { ...note, id: '65a200000000000000000006', title: '第一张配图作为封面，标题最多显示两行，多余的文字应当省略', source: '搜索', images: [image] },
-  ], comments: [] });
+  ].reverse(), comments: [] });
   const gallery = `document.querySelector('.panel-route:not([hidden]) .note-gallery')`;
   await waitFor(() => evaluate(`${gallery}?.querySelector('.note-preview-art img')?.naturalWidth === 96 && ${gallery}.querySelectorAll('.note-cover-missing').length === 2`), '加载首图及无图回退');
   assert.equal(await evaluate(`${gallery}.querySelectorAll('.note-text-cover, .note-preview-type').length`), 0);

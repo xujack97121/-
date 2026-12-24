@@ -59,6 +59,7 @@ jobs:
       - run: npm run test:electron-update-check
       - run: npm run test:electron-douyin
       - run: npm run test:electron-navigation
+      - run: npm run test:electron-note-search
       - run: npm run test:electron-direct-messages
       - run: npm run test:electron-creators
       - run: npm run test:electron-note-clone
@@ -89,6 +90,7 @@ jobs:
       - run: npm run check
       - run: npm run test:electron-update-check
       - run: npm run test:electron-navigation
+      - run: npm run test:electron-note-search
       - run: npm run test:electron-direct-messages
       - run: npm run test:electron-creators
       - run: npm run test:electron-note-clone

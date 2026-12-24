@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { platformOf, platformHome } from '../features/platforms/content-platforms.js';
 import { normalizeNoteTime } from '../features/comments/comment-time-filter.js';
 import { removeCommentCards } from '../features/comments/comment-notes.js';
@@ -58,7 +58,8 @@ function mergeComments(previous, incoming, max = 10000) {
   return Array.from(merged.values()).slice(-max);
 }
 
-function mergeNotes(previous, incoming, max = 5000) {
+function mergeNotes(previous, incoming, fromSearch) {
+  if (!incoming?.length) return previous;
   const merged = new Map((previous ?? []).map((note) => {
     const normalized = normalizeNoteTime(note);
     return [normalized.id, normalized];
@@ -66,9 +67,14 @@ function mergeNotes(previous, incoming, max = 5000) {
   for (const rawNote of incoming ?? []) {
     const note = normalizeNoteTime(rawNote);
     const existing = merged.get(note.id);
-    merged.set(note.id, existing ? { ...existing, ...note, time: note.time || existing.time || "" } : note);
+    const next = existing ? { ...existing, ...note, time: note.time || existing.time || "" } : note;
+    if (fromSearch && existing) {
+      merged.delete(note.id);
+      if (existing.source === "作者") next.source = "作者";
+    }
+    merged.set(note.id, next);
   }
-  return Array.from(merged.values()).slice(-max);
+  return Array.from(merged.values()).slice(-5000);
 }
 
 function dedupeComments(rows) {
@@ -126,6 +132,9 @@ function createDefaultWorkspace(realMode, platform = "xhs") {
 function normalizeWorkspace(value, realMode) {
   const base = createDefaultWorkspace(realMode, platformOf(value));
   const workspace = value && typeof value === "object" ? value : {};
+  const search = { ...base.search, ...workspace.search };
+  if (!Array.isArray(search.selectedIds)) search.selectedIds = base.search.selectedIds;
+  if (!search.round?.runId || !Array.isArray(search.round.ids)) search.round = null;
   const operation = { ...workspace.operation };
   delete operation.intervalMinutes;
   return {
@@ -136,7 +145,7 @@ function normalizeWorkspace(value, realMode) {
     comments: dedupeComments(Array.isArray(workspace.comments) ? workspace.comments : base.comments),
     stats: { ...base.stats, ...(workspace.stats ?? {}) },
     ui: { ...base.ui, ...(workspace.ui ?? {}), live: false },
-    search: { ...base.search, ...(workspace.search ?? {}), selectedIds: Array.isArray(workspace.search?.selectedIds) ? workspace.search.selectedIds : base.search.selectedIds },
+    search,
     author: { ...base.author, ...(workspace.author ?? {}), tasks: Array.isArray(workspace.author?.tasks) ? workspace.author.tasks : [], selectedIds: Array.isArray(workspace.author?.selectedIds) ? workspace.author.selectedIds : [] },
     commentsPanel: { ...base.commentsPanel, ...(workspace.commentsPanel ?? {}) },
     operation: { ...base.operation, ...operation, intervalSeconds: normalizeOperationIntervalSeconds(operation.intervalSeconds), intervalStatus: "", running: false },
@@ -260,10 +269,20 @@ export function useCollectorWorkspaces({ desktopMode, extensionMode, accounts, a
       const account = accountsRef.current.find((item) => item.id === accountId);
       if (!account || payload.platform && payload.platform !== platformOf(account)) return;
       updateWorkspace(accountId, (workspace) => {
-        const notes = mergeNotes(workspace.notes, payload.notes, 5000);
-        const comments = mergeComments(workspace.comments, payload.comments, 10000);
+        const fromSearch = payload.kind === "notes";
+        const round = fromSearch && workspace.search.round;
+        if (round && round.runId !== payload.runId) return workspace;
+        const notes = mergeNotes(workspace.notes, payload.notes, fromSearch);
+        const comments = payload.comments?.length ? mergeComments(workspace.comments, payload.comments) : workspace.comments;
+        let search = workspace.search;
+        if (round && payload.notes?.length) {
+          const ids = new Set(round.ids);
+          for (const note of payload.notes) ids.add(note.id);
+          search = { ...search, round: { ...round, ids: Array.from(ids) } };
+        }
         return {
           ...workspace,
+          search,
           notes,
           comments,
           stats: {
@@ -303,22 +322,32 @@ export function useCollectorWorkspaces({ desktopMode, extensionMode, accounts, a
 
   const platform = platformOf(accounts.find((account) => account.id === activeAccountId));
   const workspace = workspaces[activeAccountId] ?? createDefaultWorkspace(realMode, platform);
-  const setNotes = useCallback((value) => updateWorkspace(activeAccountId, (current) => ({
-    ...current,
-    notes: typeof value === "function" ? value(current.notes) : value,
-  })), [activeAccountId, updateWorkspace]);
+  const searchRound = desktopMode && !workspace.search.showAll ? workspace.search.round : null;
+  const searchNotes = useMemo(() => {
+    if (!searchRound) return desktopMode ? workspace.notes.toReversed() : workspace.notes;
+    const byId = new Map(workspace.notes.map(note => [note.id, note]));
+    return searchRound.ids.map(id => byId.get(id)).filter(Boolean);
+  }, [workspace.notes, searchRound, desktopMode]);
+  const editNotes = useCallback((edit, { showAll = false } = {}) => {
+    updateWorkspace(activeAccountId, current => {
+      const notes = edit(current.notes);
+      const remaining = new Set(notes.map(note => note.id));
+      const { round } = current.search;
+      return {
+        ...current, notes,
+        search: {
+          ...current.search, selectedIds: [], showAll: showAll || current.search.showAll,
+          round: round && { ...round, ids: round.ids.filter(id => remaining.has(id)) },
+        },
+        author: { ...current.author, selectedIds: current.author.selectedIds.filter(id => remaining.has(id)) },
+      };
+    });
+    if (extensionMode) return chrome.storage.local.set({ collectorNotes: edit(workspace.notes) });
+  }, [activeAccountId, extensionMode, updateWorkspace, workspace.notes]);
   const setComments = useCallback((value) => updateWorkspace(activeAccountId, (current) => ({
     ...current,
     comments: typeof value === "function" ? value(current.comments) : value,
   })), [activeAccountId, updateWorkspace]);
-  const save = useCallback(async (nextNotes = workspace.notes, nextComments = workspace.comments) => {
-    updateWorkspace(activeAccountId, (current) => ({ ...current, notes: nextNotes, comments: nextComments }));
-    if (extensionMode) await chrome.storage.local.set({ collectorNotes: nextNotes, collectorComments: nextComments });
-  }, [activeAccountId, extensionMode, updateWorkspace, workspace.comments, workspace.notes]);
-  const clearNotes = useCallback(async () => {
-    updateWorkspace(activeAccountId, (current) => ({ ...current, notes: [] }));
-    if (extensionMode) await chrome.storage.local.set({ collectorNotes: [] });
-  }, [activeAccountId, extensionMode, updateWorkspace]);
   const clearComments = useCallback(async () => {
     updateWorkspace(activeAccountId, (current) => ({ ...current, comments: [] }));
     if (extensionMode) await chrome.storage.local.set({ collectorComments: [] });
@@ -353,12 +382,12 @@ export function useCollectorWorkspaces({ desktopMode, extensionMode, accounts, a
       realMode,
       platform,
       notes: workspace.notes,
+      searchRound,
+      searchNotes,
       comments: workspace.comments,
       stats: workspace.stats,
-      setNotes,
+      editNotes,
       setComments,
-      save,
-      clearNotes,
       clearComments,
       deleteCommentCard,
     },

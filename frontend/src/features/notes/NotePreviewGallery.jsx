@@ -73,6 +73,7 @@ function NoteCard({ accountId, row, selected, setSelected, onOpenLink, onContext
 const emptyStates = {
   intro: ['还没有笔记', '输入关键词开始采集，或从「更多」导入笔记。'],
   capture: ['正在等待笔记', '收到第一篇笔记后，封面会出现在这里。'],
+  emptyRound: ['本轮暂无笔记', '可重新采集，或切换到「全部笔记」查看历史记录。'],
   filtered: ['没有符合条件的笔记', '试试调整点赞数、类型或发布时间。'],
   author: ['还没有作者笔记', '添加作者链接后，在任务列表里点「开始」。'],
 };

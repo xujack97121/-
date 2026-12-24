@@ -107,6 +107,7 @@ async function run() {
   for (const width of [1440, 980, 390]) {
     window.setSize(width, 860);
     await waitFor(`innerWidth === ${width}`, '宽度');
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
     for (const label of ['笔记采集', '笔记评论', '找达人', '自动化', 'AI 草稿']) {
       await evaluate(`Array.from(document.querySelectorAll('.tabs button')).find(button => button.textContent === '${label}').click()`);
       await waitFor(`document.querySelector('.tabs .active')?.textContent === '${label}'`, label);
@@ -114,7 +115,7 @@ async function run() {
       if (label === '笔记采集') {
         await snapshot(`gallery-${width}`);
         await evaluate(`document.querySelector('${active} article').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: innerWidth - 6, clientY: innerHeight - 8 }))`);
-        await waitFor(`!!document.querySelector('.context-menu')`, '右键菜单');
+        await waitFor(`!!document.querySelector('.context-menu')`, `右键菜单 ${width}`);
         assert.ok(await evaluate(`((rect) => rect.right <= innerWidth && rect.bottom <= innerHeight)(document.querySelector('.context-menu').getBoundingClientRect())`));
         await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))`);
         await click('.collection-switch button:last-child');

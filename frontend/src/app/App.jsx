@@ -618,7 +618,14 @@ export function App() {
         const explicitActive = [status.active, status.capture?.active, status.operationActive]
           .find((value) => typeof value === "boolean");
         if (typeof explicitActive === "boolean") setWorkspaceSection("ui", { live: explicitActive }, accountId);
-        updateWorkspace(accountId, (current) => ({ ...current, commentTasks: updateCommentTaskStatus(current.commentTasks, status) }));
+        const startsSearch = status.kind === "notes" && status.phase === "loading" && status.runId && status.target > 0;
+        updateWorkspace(accountId, (current) => ({
+          ...current,
+          search: startsSearch ? {
+            ...current.search, round: { runId: status.runId, keyword: status.keyword, ids: [] }, showAll: false, selectedIds: [],
+          } : current.search,
+          commentTasks: updateCommentTaskStatus(current.commentTasks, status),
+        }));
         if (status.phase === "error" && !status.startupFailed) notifyForAccount(accountId, status.message || "任务执行异常。", "error");
         else if (status.phase === "warning" && status.message?.startsWith("已暂停自动翻页")) notifyForAccount(accountId, status.message, "info");
         else if (status.phase === "stopped") notifyForAccount(accountId, status.message || "任务已停止。", "success");
@@ -981,7 +988,7 @@ export function App() {
             <>
               {mainTab !== 'drafts' && <div className="module-head">
                 <h1>{currentModule?.label}</h1>
-                {mainTab === 'search' && <span className="library-count" title="已采集笔记数">{data.notes.length.toLocaleString()}</span>}
+                {mainTab === 'search' && <span className="library-count" title={activeTab === 'search' && data.searchRound ? '本轮采集笔记数' : '已采集笔记数'}>{(activeTab === 'search' ? data.searchNotes : data.notes).length.toLocaleString()}</span>}
                 <TaskMotion stage={motionStage} variant="ribbon" />
                 {mainTab === 'search' && <nav className="collection-switch" aria-label="采集来源">
                   <button aria-pressed={activeTab === 'search'} onClick={() => setActiveTab('search')}><IconSearch size={15} aria-hidden="true"/>关键词搜索</button>

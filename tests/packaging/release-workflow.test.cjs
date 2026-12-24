@@ -9,6 +9,7 @@ assert.equal(workflow.concurrency["cancel-in-progress"], false);
 const jobs = workflow.jobs;
 for (const platform of ["windows", "macos"]) {
   assert.ok(jobs[platform].steps.some((step) => step.run === "npm run test:electron-navigation"));
+  assert.ok(jobs[platform].steps.some((step) => step.run === "npm run test:electron-note-search"));
   assert.ok(jobs[platform].steps.some((step) => step.run === "npm run test:electron-update-check"));
   assert.ok(jobs[platform].steps.some((step) => step.run === "npm run test:electron-creators"));
 }

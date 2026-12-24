@@ -80,19 +80,26 @@ export function SearchPanel({ accountId, accountName, visible, capture, data, st
   const capturedThisRun = Math.max(0, Math.floor(Number(searchCapture?.collected) || 0));
   const captureTarget = Math.max(1, Math.floor(Number(searchCapture?.target) || Number(limit) || 100));
   const progressLabel = searchCapture ? `本轮 ${capturedThisRun} / ${captureTarget}` : "本轮尚未开始";
-  const selected = useMemo(() => new Set(state.selectedIds ?? []), [state.selectedIds]);
-  const setSelected = (value) => setState((current) => {
-    const previous = new Set(current.selectedIds ?? []);
-    const next = typeof value === "function" ? value(previous) : value;
-    return { ...current, selectedIds: Array.from(next) };
-  });
   const fileRef = useRef(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const searchRequest = useRef(null);
   useEffect(() => () => { searchRequest.current = null; }, [accountId, visible]);
-  const filtered = useMemo(() => data.notes.filter((note) => Number(note.likes) >= Number(minLikes)
-    && (type === "全部" || note.type === type)
-    && noteMatchesTimeRange(note, timeRange)).slice(0, limit), [data.notes, limit, minLikes, timeRange, type]);
+  const { searchNotes, searchRound } = data;
+  const filtered = useMemo(() => {
+    const matches = searchNotes.filter((note) => (!minLikes || Number(note.likes) >= Number(minLikes))
+      && (type === "全部" || note.type === type)
+      && noteMatchesTimeRange(note, timeRange));
+    return data.desktopMode ? matches : matches.slice(0, limit);
+  }, [searchNotes, data.desktopMode, limit, minLikes, timeRange, type]);
+  const checked = useMemo(() => {
+    const ids = new Set(state.selectedIds);
+    return filtered.filter(note => ids.has(note.id));
+  }, [filtered, state.selectedIds]);
+  const selected = useMemo(() => new Set(checked.map(note => note.id)), [checked]);
+  const setSelected = (value) => setState((current) => {
+    const next = typeof value === "function" ? value(new Set(current.selectedIds)) : value;
+    return { ...current, selectedIds: Array.from(next) };
+  });
 
   const openSearch = async () => {
     if (searchRequest.current || !visible) return;
@@ -135,9 +142,10 @@ export function SearchPanel({ accountId, accountName, visible, capture, data, st
     }
   };
 
-  const removeSelected = async () => {
-    const next = data.notes.filter((note) => !selected.has(note.id));
-    data.setNotes(next); await data.save(next, data.comments); setSelected(new Set()); notify(`已删除 ${data.notes.length - next.length} 条。`);
+  const removeNotes = async (rows) => {
+    const ids = new Set(rows.map(note => note.id));
+    await data.editNotes(notes => notes.filter(note => !ids.has(note.id)));
+    notify(`已删除 ${ids.size} 条。`);
   };
 
   const importRows = async (file) => {
@@ -146,8 +154,8 @@ export function SearchPanel({ accountId, accountName, visible, capture, data, st
       id: row.ID || row.id || `import-${Date.now()}-${index}`, author: row.作者 || row.author || "未知作者", title: row.标题 || row.title || "",
       link: row.笔记链接 || row.link || "", likes: optionalNumber(row.点赞数 ?? row.likes), type: row.类型 || row.type || "笔记", time: row.发布时间 || row.time || "", source: "导入",
     }));
-    const merged = Array.from(new Map([...data.notes, ...parsed].map((row) => [row.id || row.link, row])).values());
-    data.setNotes(merged); await data.save(merged, data.comments); notify(`已导入 ${parsed.length} 条笔记。`, "success");
+    await data.editNotes(notes => Array.from(new Map([...notes, ...parsed].map(row => [row.id || row.link, row])).values()), { showAll: true });
+    notify(`已导入 ${parsed.length} 条笔记。`, "success");
   };
 
   return (
@@ -158,7 +166,7 @@ export function SearchPanel({ accountId, accountName, visible, capture, data, st
           <label className="search-limit">数量 <input aria-label="数量" className="short" type="number" min="1" max="1000" value={limit} onChange={(event) => setState({ limit: Number(event.target.value) })} /></label>
           <button className="button filter-toggle" type="button" onClick={() => setFiltersOpen(value => !value)} aria-expanded={filtersOpen}><IconAdjustmentsHorizontal size={17}/>筛选{Boolean(minLikes || type !== '全部' || timeRange !== 'all') && <i aria-label="已启用"/>}</button>
           <button className={`button primary ${collectionActive && data.desktopMode ? 'is-running' : ''}`} type="button" onClick={collectionActive && data.desktopMode ? stopSearch : openSearch}>{collectionActive && data.desktopMode ? <><IconPlayerStopFilled size={14}/>停止采集</> : <><IconPlayerPlayFilled size={14}/>开始采集</>}</button>
-          {visible && searchCapture && (searchCapture.runId || capturedThisRun > 0) && <span className="count-hint" role="status"><progress max={captureTarget} value={capturedThisRun}/>{progressLabel}</span>}
+          {visible && !state.showAll && searchCapture && (searchCapture.runId || capturedThisRun > 0) && <span className="count-hint" role="status"><progress max={captureTarget} value={capturedThisRun}/>{progressLabel}</span>}
         </fieldset>
         {filtersOpen && <fieldset className="search-filters">
           <label>点赞 ≥ <input className="short" type="number" min="0" value={minLikes} onChange={(event) => setState({ minLikes: Number(event.target.value) })} /></label>
@@ -168,23 +176,28 @@ export function SearchPanel({ accountId, accountName, visible, capture, data, st
         </fieldset>}
       </div>
       <div className="action-row">
+        {data.desktopMode && state.round && <select className="search-scope" aria-label="笔记显示范围" disabled={collectionActive}
+          value={searchRound ? 'round' : 'all'} onChange={event => setState({ showAll: event.target.value === 'all', selectedIds: [] })}>
+          <option value="round">{state.round.keyword ? `本轮 · ${state.round.keyword}` : '本轮结果'}</option>
+          <option value="all">全部笔记</option>
+        </select>}
         <NoteSelectAll rows={filtered} selected={selected} setSelected={setSelected} />
-        <strong className="result-count">{filtered.length === data.notes.length ? `${filtered.length} 条笔记` : `已筛选 ${filtered.length} 条`}</strong>
-        {selected.size > 0 && <span className="selection-count">已选 {selected.size}</span>}
-        {filtered.some((note) => selected.has(note.id)) && <>
-          <button className="button quiet" type="button" onClick={() => onQueueComments(filtered.filter((note) => selected.has(note.id)))}><IconMessageCircle size={15} aria-hidden="true" />采集评论</button>
-          <button className="button quiet" type="button" onClick={() => onQueueOperations(filtered.filter((note) => selected.has(note.id)))}><IconPlus size={15} aria-hidden="true" />加入自动化</button>
+        <strong className="result-count">{data.desktopMode && !state.round && searchNotes.length > 0 && '历史 · '}{filtered.length === searchNotes.length ? `${filtered.length} 条笔记` : `已筛选 ${filtered.length} 条`}</strong>
+        {checked.length > 0 && <>
+          <span className="selection-count">已选 {checked.length}</span>
+          <button className="button quiet" type="button" onClick={() => onQueueComments(checked)}><IconMessageCircle size={15} aria-hidden="true" />采集评论</button>
+          <button className="button quiet" type="button" onClick={() => onQueueOperations(checked)}><IconPlus size={15} aria-hidden="true" />加入自动化</button>
         </>}
         <span className="spacer" />
         <ExportNotes rows={filtered} selected={selected} name={`${accountName}-小红书笔记`} />
         <ActionMenu>
-          <button type="button" onClick={() => fileRef.current?.click()}><IconUpload size={16} aria-hidden="true" />导入 CSV</button>
-          <button type="button" disabled={!selected.size} onClick={removeSelected}><IconTrash size={16} aria-hidden="true" />删除选中</button>
-          <button type="button" onClick={() => { data.clearNotes(); setSelected(new Set()); notify("笔记列表已清空。") }}><IconTrash size={16} aria-hidden="true" />清空列表</button>
+          <button type="button" disabled={collectionActive} onClick={() => fileRef.current?.click()}><IconUpload size={16} aria-hidden="true" />导入 CSV</button>
+          <button type="button" disabled={!checked.length} onClick={() => removeNotes(checked)}><IconTrash size={16} aria-hidden="true" />删除选中</button>
+          <button type="button" disabled={!searchNotes.length} onClick={() => removeNotes(searchNotes)}><IconTrash size={16} aria-hidden="true" />{searchRound ? '清空本轮' : '清空全部笔记'}</button>
         </ActionMenu>
         <input className="visually-hidden" ref={fileRef} type="file" accept=".csv,text/csv" onChange={(event) => importRows(event.target.files?.[0])} />
       </div>
-      <NoteResults key={accountId} accountId={accountId} rows={filtered} emptyState={data.notes.length ? 'filtered' : collectionActive ? 'capture' : 'intro'} selected={selected} setSelected={setSelected} onOpenLink={openNote} onQueueComments={onQueueComments} onQueueOperations={onQueueOperations} onCollectComments={onCollectComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={onViewComments} onClone={onClone} />
+      <NoteResults key={`${accountId}:${searchRound?.runId || 'all'}`} accountId={accountId} rows={filtered} emptyState={searchNotes.length ? 'filtered' : collectionActive ? 'capture' : searchRound ? 'emptyRound' : 'intro'} selected={selected} setSelected={setSelected} onOpenLink={openNote} onQueueComments={onQueueComments} onQueueOperations={onQueueOperations} onCollectComments={onCollectComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={onViewComments} onClone={onClone} />
     </div>
   );
 }

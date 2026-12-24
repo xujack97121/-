@@ -191,7 +191,10 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
     const state = { ...makeCaptureState(), active: true, runId, kind, target, targetUrl: url, noteId: context.platform === "douyin" ? douyinVideoId(url) : noteIdFromUrl(url), pendingStartRunId: runId };
     if (internal.directMessage) Object.assign(state, { purpose: "direct-message", dmRows: new Map(), dmAuthorId: "", dmAuthorConflict: false });
     context.capture = state;
-    sendStatus(context, "loading", `正在打开真实${context.platform === "douyin" ? "抖音视频" : "小红书"}页面…`, { collected: 0, target });
+    sendStatus(context, "loading", `正在打开真实${context.platform === "douyin" ? "抖音视频" : "小红书"}页面…`, {
+      collected: 0, target,
+      ...(kind === "notes" ? { keyword: new URL(url).searchParams.get("keyword") || "" } : {}),
+    });
     let listening = false;
     try {
       await attachNetworkCapture(context);

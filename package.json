@@ -1,6 +1,6 @@
 {
   "name": "xiaohongshu-multi-account-collector",
-  "version": "3.0.9",
+  "version": "3.0.10",
   "description": "支持多账号隔离登录的小红书公开数据采集与笔记操作工作台",
   "author": "xujack",
   "private": true,
@@ -18,6 +18,7 @@
     "test:note-clone": "node --test tests/backend/note-clone.test.cjs tests/backend/note-covers.test.cjs tests/backend/image-model-settings.test.cjs tests/backend/ai-clone.test.cjs tests/backend/operation-queue.test.cjs",
     "test:electron-model-settings": "electron tests/backend/global-model-settings-electron.test.cjs",
     "test:electron-note-clone": "electron tests/backend/note-clone-electron.test.cjs",
+    "test:electron-note-search": "electron tests/backend/note-search-electron.test.cjs",
     "test:electron-studio": "electron tests/backend/studio-electron.test.cjs",
     "test:creators": "node --check backend/creators/creator-discovery.cjs && node --check backend/creators/creator-worker.cjs && node --check backend/creators/creator-data.cjs && node --check backend/creators/creator-page.cjs && node --test tests/backend/creator-discovery.test.cjs tests/backend/creator-worker.test.cjs tests/backend/creator-ipc-routing.test.cjs tests/backend/creator-browser-routing.test.cjs && node tests/frontend/creator-discovery.test.mjs",
     "test:electron-creators": "electron tests/backend/creator-discovery-electron.test.cjs",

@@ -45,6 +45,7 @@
 .note-gallery-empty strong { color: var(--ink); font-size: 19px; }
 .motion-collection { width: clamp(160px, 31cqw, 274px); max-width: 37vh; aspect-ratio: 320 / 184; margin-bottom: 9px; filter: drop-shadow(0 9px 17px #6331ad19); }
 .collection-panel .action-row { min-height: 58px; gap: 10px; }
+.collection-panel .search-scope { width: auto; min-width: 0; max-width: 150px; height: 30px; padding: 3px 7px; font-size: 12px; text-overflow: ellipsis; }
 .collection-panel .action-row :is(.button, summary):not(.primary) { min-height: 30px; padding: 4px 7px; border-color: transparent; font-size: 12px; }
 .collection-panel .action-row .result-count { font-weight: 450; color: var(--muted); border-left: 1px solid var(--line); padding-left: 10px; }
 .collection-panel .action-row .selection-count { color: var(--coral-deep); }
