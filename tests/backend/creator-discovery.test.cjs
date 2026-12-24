@@ -138,6 +138,7 @@ function fixture(options = {}) {
       workerCreations += 1;
       assert.equal(receivedContext, context);
       if (options.factoryError) throw new Error("factory failed");
+      destroyed = false;
       return {
         contents, ready: typeof options.workerReady === "function" ? options.workerReady() : options.workerReady || Promise.resolve(), isDestroyed: () => destroyed,
         show: () => events.push({ workerShown: true }),
@@ -147,8 +148,8 @@ function fixture(options = {}) {
     },
     publishAccount: () => accountEvents.push({ ...context.operation }),
     onProgress: (state) => events.push({ progress: state }),
-    pollIntervalMs: 2, searchTimeoutMs: 150, initialWaitMs: 0,
-    navigationTimeoutMs: 100, conversationTimeoutMs: 50, scrollIntervalMs: 0, maxScrolls: 4,
+    pollIntervalMs: 2, searchTimeoutMs: 1500, initialWaitMs: 0,
+    navigationTimeoutMs: 1000, conversationTimeoutMs: 50, scrollIntervalMs: 0, maxScrolls: 4,
     ...options.serviceOptions,
   });
   return api;
@@ -338,6 +339,110 @@ test("仅 DOM 有结果时不等待图片加载，到达上限立即释放监听
   images.resolve();
   await pause();
   assert.deepEqual(api.service.getState("account-a"), done);
+});
+
+test("首屏繁忙超过五秒后继续同一轮查找，按配音搜索条件展示粉丝边界，不重复查询框架", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const reading = deferred();
+  const results = deferred();
+  const api = fixture({
+    serviceOptions: { navigationTimeoutMs: 20000, searchTimeoutMs: 45000 },
+    execute: () => { reading.resolve(); return results.promise; },
+  });
+  const query = { keyword: "配音", minFollowers: 500, maxFollowers: 10000, limit: 100 };
+  const start = await api.service.search("account-a", query);
+  assert.equal(start.message, "正在搜索「配音」");
+  await reading.promise;
+  t.mock.timers.tick(5600);
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = api.service.getState("account-a");
+  assert.equal(pending.active, true);
+  assert.match(pending.message, /读取达人结果.*等待/);
+  results.resolve({ pageMatches: true, rows: [row(USER_A, 500), row(USER_B, 10000), row(USER_C, 10001)], empty: true });
+  await api.service.waitForIdle("account-a");
+  const done = api.service.getState("account-a");
+  assert.equal(done.phase, "completed", done.message);
+  assert.equal(done.runId, start.runId);
+  assert.deepEqual(done.creators.map(creator => creator.followers), [500, 10000]);
+  assert.deepEqual(api.events.filter(event => event.navigation).map(event => event.navigation), [data.searchUrl("配音", true)]);
+  assert.equal(api.requests.filter(request => request.command === "Page.getFrameTree").length, 1);
+  assert.equal(api.scripts.length, 1);
+});
+
+test("翻页一直无响应时保留卡片和可检查的原页面，重新查找更换后台窗口", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const scrolling = deferred();
+  const lateScroll = deferred();
+  const api = fixture({
+    serviceOptions: { navigationTimeoutMs: 20000, searchTimeoutMs: 45000 },
+    execute: (script, host) => {
+      if (script.includes("scrollCreatorSearch")) { scrolling.resolve(); return lateScroll.promise; }
+      return { pageMatches: true, rows: [row(host.workerCreations === 1 ? USER_A : USER_B, 850)] };
+    },
+  });
+  await api.service.search("account-a", { keyword: "配音" });
+  await scrolling.promise;
+  t.mock.timers.tick(20000);
+  await api.service.waitForIdle("account-a");
+  const paused = api.service.getState("account-a");
+  assert.equal(paused.phase, "paused");
+  assert.match(paused.message, /下一批达人.*超时.*检查任务页面/);
+  assert.deepEqual(paused.creators.map(creator => creator.userId), [USER_A]);
+  assert.equal(api.context.operation.active, false);
+  assert.equal(api.debuggerApi.listenerCount("message"), 0);
+  assert.equal((await api.service.openTaskPage("account-a")).url, data.searchUrl("配音"));
+  await api.service.search("account-a", { keyword: "新一轮", limit: 1 });
+  await api.service.waitForIdle("account-a");
+  lateScroll.resolve({ moved: true });
+  await new Promise(resolve => setImmediate(resolve));
+  const done = api.service.getState("account-a");
+  assert.equal(api.workerCreations, 2);
+  assert.equal(done.phase, "completed");
+  assert.deepEqual(done.creators.map(creator => creator.userId), [USER_B]);
+  assert.equal(api.scripts.filter(script => script.includes("scrollCreatorSearch")).length, 1);
+});
+
+test("同一地址的文档重载或主框架替换时丢弃尚未返回的达人", async () => {
+  for (const change of [
+    contents => contents.emit("did-navigate", {}, contents.getURL(), 200),
+    contents => { contents.mainFrame = { ...contents.mainFrame }; },
+  ]) {
+    const api = fixture({ execute: (_script, host) => {
+      change(host.contents);
+      return { pageMatches: true, rows: [row(USER_A, 900)], empty: true };
+    } });
+    await api.service.search("account-a", { keyword: "配音" });
+    await api.service.waitForIdle("account-a");
+    const done = api.service.getState("account-a");
+    assert.equal(done.phase, "paused");
+    assert.deepEqual(done.creators, []);
+    assert.equal(api.context.operation.active, false);
+  }
+});
+
+test("启动超时释放窗口和账号锁，初始化期间监听断开立即结束等待", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ready = deferred();
+  const timeout = fixture({ workerReady: ready.promise });
+  await timeout.service.search("account-a", { keyword: "配音" });
+  t.mock.timers.tick(1000);
+  await timeout.service.waitForIdle("account-a");
+  const state = timeout.service.getState("account-a");
+  assert.equal(state.phase, "error");
+  assert.match(state.message, /任务页启动超时/);
+  assert.equal(timeout.context.operation.active, false);
+  assert.equal(timeout.contents.isDestroyed(), true);
+
+  const pending = fixture({ workerReady: ready.promise });
+  await pending.service.search("account-a", { keyword: "配音" });
+  pending.debuggerApi.emit("detach");
+  await pending.service.waitForIdle("account-a");
+  ready.resolve();
+  assert.match(pending.service.getState("account-a").message, /监听已断开/);
+  assert.equal(pending.context.operation.active, false);
+  assert.equal(pending.contents.listenerCount("did-navigate"), 0);
+  assert.equal(pending.debuggerApi.listenerCount("message"), 0);
+  assert.equal(pending.events.some(event => event.navigation), false);
 });
 
 test("单批 35 位作者立即展示前 30 位，到上限不再滚动或等待空闲", async () => {

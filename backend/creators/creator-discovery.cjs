@@ -7,6 +7,7 @@ const { openConversationScript } = require("../operations/direct-message-page.cj
 
 const BODY_LIMIT = 2 * 1024 * 1024;
 const CANCELLED = Symbol("creator-task-cancelled");
+class PageTimeoutError extends Error {}
 
 function createCreatorDiscovery({
   requireContext, createSearchWorker, createProfilePane, publishAccount = () => {}, onProgress = () => {},
@@ -51,14 +52,14 @@ function createCreatorDiscovery({
       : states.get(run.accountId) === run.state && run.state.run === run && run.context.operation === run.operation);
   const alive = (run) => ownsRun(run) && !run.cancelled && !run.context.disposed && !run.contents.isDestroyed();
   const check = (run) => { if (!alive(run)) throw CANCELLED; };
-  const step = async (run, promise, timeoutMs = navigationTimeoutMs) => {
+  const step = async (run, promise, timeoutMs = navigationTimeoutMs, timeoutMessage = "页面响应超时，请检查账号页面后重试") => {
     check(run);
     let timer;
     try {
       const result = await Promise.race([
         Promise.resolve(promise),
         run.cancelPromise.then(() => { throw CANCELLED; }),
-        new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error("页面响应超时，请检查账号页面后重试")), timeoutMs); }),
+        new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new PageTimeoutError(timeoutMessage)), timeoutMs); }),
       ]);
       check(run);
       return result;
@@ -112,7 +113,7 @@ function createCreatorDiscovery({
   };
   const getWorker = (context) => {
     const existing = workers.get(context.id);
-    if (existing?.context === context && existing.host.canReuse?.() !== false
+    if (existing?.context === context && !existing.timedOut && existing.host.canReuse?.() !== false
       && !existing.host.isDestroyed() && !existing.host.contents.isDestroyed()) return existing.host;
     if (existing) { existing.host.close(); workers.delete(context.id); }
     if (typeof createSearchWorker !== "function") throw new Error("后台搜索页面尚未配置");
@@ -161,23 +162,34 @@ function createCreatorDiscovery({
       throw new Error("达人搜索页面加载失败，请检查网络或任务页面后重试");
     } finally { run.searchNavigation = null; }
   };
-  const readPage = async (run, script, retry = true) => {
-    const loader = run.documentLoaderId;
-    const result = await step(run, run.contents.mainFrame.executeJavaScript(script), 5000);
-    if (retry && !loader && run.documentLoaderId && matchesRunPage(run, run.contents.getURL())) {
-      return readPage(run, script, false);
+  const checkSearchPage = (run) => {
+    check(run);
+    if (!run.searchFrame || run.searchFrame !== run.contents.mainFrame || run.searchFrame.detached
+      || !matchesRunPage(run, run.contents.getURL())) {
+      throw new Error("后台任务页面已变化，已停止使用旧页面内容");
     }
-    if (loader !== run.documentLoaderId || !matchesRunPage(run, run.contents.getURL())) {
-      failRun(run, "后台任务页面已变化，已停止使用旧页面内容");
-      throw CANCELLED;
-    }
-    const tree = await step(run, run.contents.debugger.sendCommand("Page.getFrameTree"), 3000);
-    const frame = tree?.frameTree?.frame;
-    if (frame?.id && frame.id !== run.mainFrameId || frame?.loaderId && loader && frame.loaderId !== loader) {
-      failRun(run, "后台页面已重新导航，已停止使用旧页面内容");
-      throw CANCELLED;
-    }
-    return result;
+  };
+  const runPageScript = async (run, script, stage) => {
+    checkSearchPage(run);
+    const current = run.state;
+    const previousMessage = current.message;
+    const slow = setTimeout(() => {
+      if (!alive(run)) return;
+      current.message = "正在" + stage + "，等待页面响应…";
+      publish(current);
+    }, 3000);
+    try {
+      // Keep one operation in flight. Reissuing a slow scroll could skip a page.
+      const remaining = Math.min(navigationTimeoutMs, run.deadline - Date.now());
+      const result = await step(run, run.searchFrame.executeJavaScript(script), remaining,
+        stage + "超时，请点击「检查任务页面」查看后重试");
+      checkSearchPage(run);
+      if (current.message !== previousMessage) {
+        current.message = previousMessage;
+        publish(current);
+      }
+      return result;
+    } finally { clearTimeout(slow); }
   };
   const ingest = (run, rows) => {
     if (!alive(run) || !rows.length) return;
@@ -285,12 +297,16 @@ function createCreatorDiscovery({
     const navigated = (event, legacyUrl, legacyMainFrame = true) => {
       if ((event?.isMainFrame ?? legacyMainFrame) === false || !alive(run)) return;
       const url = event?.url ?? legacyUrl ?? run.contents.getURL();
-      if (run.searchNavigation) return;
+      if (!run.searchFrame) return;
       if (!matchesRunPage(run, url) && !matchesRunPage(run, run.contents.getURL())) {
         failRun(run, "后台任务页已离开本次达人搜索页面，搜索已暂停");
       }
     };
-    const documentNavigated = (_event, url) => navigated({ isMainFrame: true }, url);
+    const documentNavigated = (event, url) => {
+      if (!run.searchFrame || !alive(run)) return;
+      const destination = event?.url ?? url;
+      if (!destination || destination === run.contents.getURL()) failRun(run, "后台页面已重新导航，已停止使用旧页面内容");
+    };
     run.contents.on("did-navigate", documentNavigated);
     run.contents.on("did-navigate-in-page", navigated);
     run.cleanup.push(() => run.contents.removeListener("did-navigate", documentNavigated));
@@ -313,44 +329,48 @@ function createCreatorDiscovery({
   async function runSearch(run) {
     const current = run.state;
     try {
+      listen(run);
       run.worker.hide?.();
-      await step(run, run.worker.ready);
-      run.workerReady = true;
+      await step(run, run.worker.ready, navigationTimeoutMs, "达人任务页启动超时，请重新查找");
       run.contents.setBackgroundThrottling(false);
       if (!run.contents.debugger.isAttached()) run.contents.debugger.attach("1.3");
-      await step(run, run.contents.debugger.sendCommand("Network.enable", { maxTotalBufferSize: 8 * BODY_LIMIT, maxResourceBufferSize: BODY_LIMIT }));
-      try {
-        const tree = await step(run, run.contents.debugger.sendCommand("Page.getFrameTree"), 3000);
-        run.mainFrameId = tree?.frameTree?.frame?.id || "";
-      } catch (error) { if (error === CANCELLED) throw error; }
-      listen(run);
+      await step(run, run.contents.debugger.sendCommand("Network.enable", {
+        maxTotalBufferSize: 8 * BODY_LIMIT, maxResourceBufferSize: BODY_LIMIT,
+      }), navigationTimeoutMs, "达人搜索监听启动超时，请重新查找");
+      const tree = await step(run, run.contents.debugger.sendCommand("Page.getFrameTree"), navigationTimeoutMs,
+        "识别达人任务页超时，请重新查找");
+      run.mainFrameId = tree?.frameTree?.frame?.id;
+      if (!run.mainFrameId) throw new Error("未能识别达人任务页，请重新查找");
+      run.workerReady = true;
       await navigate(run);
+      // Pin the committed Electron frame. Navigation events invalidate it even on a same-URL reload.
+      run.searchFrame = run.contents.mainFrame;
+      const readScript = page.readCreatorSearchScript({ keyword: current.keyword });
+      const scrollScript = page.scrollCreatorSearchScript({ keyword: current.keyword });
       let stalls = 0;
       let scrolls = 0;
       let lastScrollAt = 0;
       const startedAt = Date.now();
-      const until = startedAt + searchTimeoutMs;
+      run.deadline = startedAt + searchTimeoutMs;
       let previousSize = -1;
-      while (Date.now() < until) {
-        check(run);
-        if (!data.isCreatorSearchPage(run.contents.getURL(), current.keyword)) throw new Error("已离开本次达人搜索页面，搜索已停止");
-        const visible = await readPage(run, page.readCreatorSearchScript({ keyword: current.keyword }));
+      while (Date.now() < run.deadline) {
+        const visible = await runPageScript(run, readScript, "读取达人结果");
         if (!visible?.pageMatches) throw new Error("搜索页面已变化，请重新搜索");
         if (visible.blocked) throw new Error(visible.blocked);
         ingest(run, Array.isArray(visible.rows) ? visible.rows : []);
         const waiting = run.requests.size || run.responses.size || run.pendingBodies.size;
-        if (current.creators.size >= current.limit || (current.scanned >= maxCandidates && !waiting)) break;
+        if (current.creators.size >= current.limit || (current.scanned >= maxCandidates && !waiting) || Date.now() >= run.deadline) break;
         const changed = current.scanned !== previousSize;
         previousSize = current.scanned;
         stalls = changed || waiting ? 0 : stalls + 1;
         if (!waiting && Date.now() - startedAt >= initialWaitMs
           && (visible.empty || stalls >= 7 || scrolls >= maxScrolls && stalls >= 3)) break;
         if (current.scanned < maxCandidates && scrolls < maxScrolls && Date.now() - lastScrollAt >= scrollIntervalMs) {
-          await step(run, run.contents.mainFrame.executeJavaScript(page.scrollCreatorSearchScript({ keyword: current.keyword })), 5000);
+          await runPageScript(run, scrollScript, "加载下一批达人");
           scrolls += 1;
           lastScrollAt = Date.now();
         }
-        await delay(run);
+        await delay(run, Math.min(pollIntervalMs, run.deadline - Date.now()));
       }
       check(run);
       current.phase = "completed";
@@ -360,6 +380,11 @@ function createCreatorDiscovery({
       } else current.message = current.creators.size >= current.limit ? "已达到展示上限" : "查找完成";
     } catch (error) {
       current.phase = error === CANCELLED && !run.failure ? "stopped" : "paused";
+      if (error instanceof PageTimeoutError) {
+        const worker = workers.get(run.accountId);
+        if (worker?.host === run.worker) worker.timedOut = true;
+        if (!run.workerReady) current.phase = "error";
+      }
       current.message = run.failure || (error === CANCELLED ? "已停止查找" : error.message || "达人搜索失败，请重试");
     } finally {
       if (!run.failure && !run.cancelled && !run.contents.isDestroyed() && run.contents.isLoading()) {
@@ -396,7 +421,7 @@ function createCreatorDiscovery({
     }
     Object.assign(current, settings, {
       runId: operation.runId, phase: "searching", active: true, creators: new Map(), scanned: 0,
-      message: `正在搜索「${current.keyword}」`,
+      message: `正在搜索「${settings.keyword}」`,
     });
     const run = makeRun(current, context, operation, worker.contents);
     run.worker = worker;
