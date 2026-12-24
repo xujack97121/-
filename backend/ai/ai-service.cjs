@@ -1,5 +1,6 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { opinionInput, opinionMessages, normalizeOpinion } = require("./comment-opinion.cjs");
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com";
@@ -9,7 +10,7 @@ const WIRE_API_RESPONSES = "responses";
 const DEFAULT_WIRE_API = WIRE_API_CHAT_COMPLETIONS;
 const DEFAULT_REASONING_EFFORT = "";
 const PROMPT_VERSION = "social-ai-analysis-2026-09-26-v4";
-const SETTINGS_VERSION = 2;
+const SETTINGS_VERSION = 3;
 const SCHEMA_VERSION = 1;
 const DEFAULT_TIMEOUT_MS = 8 * 60 * 1000;
 const DEFAULT_CONTROL_TIMEOUT_MS = 45_000;
@@ -1056,13 +1057,13 @@ class AiService {
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
   }) {
     if (!path.isAbsolute(filePath)) throw new Error("AI 设置路径必须是绝对路径");
-    if (!safeStorage || typeof safeStorage.encryptString !== "function" || typeof safeStorage.decryptString !== "function") {
+    if (platform !== "darwin" && (typeof safeStorage?.encryptString !== "function" || typeof safeStorage?.decryptString !== "function")) {
       throw new Error("AI 服务需要 Electron safeStorage");
     }
     if (typeof fetchImpl !== "function") throw new Error("AI 服务需要 fetch 实现");
     this.filePath = filePath;
     this.imageProfile = profile === "image";
-    this.safeStorage = safeStorage;
+    this.safeStorage = platform === "darwin" ? undefined : safeStorage;
     this.fetchImpl = fetchImpl;
     this.now = now;
     this.platform = platform;
@@ -1087,6 +1088,7 @@ class AiService {
   }
 
   encryptionAvailable() {
+    if (!this.safeStorage) return false;
     try {
       if (!this.safeStorage.isEncryptionAvailable()) return false;
       if (this.platform === "linux" && typeof this.safeStorage.getSelectedStorageBackend === "function") {
@@ -1107,21 +1109,27 @@ class AiService {
         catch (error) {
           if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
         }
-        let baseUrl = this.imageProfile ? "" : DEFAULT_BASE_URL;
+        let baseUrl = "";
         let model = this.imageProfile ? "" : DEFAULT_MODEL;
         let wireApi = DEFAULT_WIRE_API;
         let reasoningEffort = DEFAULT_REASONING_EFFORT;
-        try { baseUrl = this.imageProfile ? imageServiceBase(parsed?.baseUrl) : normalizeBaseUrl(parsed?.baseUrl || DEFAULT_BASE_URL); } catch { /* restore the safe default */ }
+        if (typeof parsed?.baseUrl === "string" && parsed.baseUrl.trim()) {
+          try { baseUrl = this.imageProfile ? imageServiceBase(parsed.baseUrl) : normalizeBaseUrl(parsed.baseUrl); }
+          catch { /* A fallback address must never inherit a saved key. */ }
+        }
         try { if (!this.imageProfile || parsed?.model) model = normalizeModel(parsed?.model || DEFAULT_MODEL); } catch { /* restore the safe default */ }
         try { wireApi = normalizeWireApi(parsed?.wireApi || DEFAULT_WIRE_API); } catch { /* restore the safe default */ }
         try { reasoningEffort = normalizeReasoningEffort(parsed?.reasoningEffort || DEFAULT_REASONING_EFFORT); } catch { /* restore the safe default */ }
+        const apiKey = this.platform === "darwin" && baseUrl ? compactText(parsed?.apiKey, MAX_API_KEY_LENGTH) : "";
+        const encryptedApiKey = baseUrl && !apiKey ? compactText(parsed?.encryptedApiKey, 32_768) : "";
         this.settings = {
           version: SETTINGS_VERSION,
-          baseUrl,
+          baseUrl: baseUrl || (this.imageProfile ? "" : DEFAULT_BASE_URL),
           model,
           wireApi,
           reasoningEffort,
-          encryptedApiKey: compactText(parsed?.encryptedApiKey, 32_768),
+          ...(apiKey && { apiKey }),
+          ...(encryptedApiKey && { encryptedApiKey }),
           updatedAt: Math.max(0, Number(parsed?.updatedAt) || 0),
         };
         return this.settings;
@@ -1131,22 +1139,26 @@ class AiService {
   }
 
   _publicSettings(settings) {
-    if (this.imageProfile) return {
+    const provider = {
       baseUrl: settings.baseUrl,
       model: settings.model,
-      hasApiKey: Boolean(settings.encryptedApiKey),
       apiKeyRequired: !settings.baseUrl || apiKeyRequired(settings.baseUrl),
-      encryptionAvailable: this.encryptionAvailable(),
     };
+    if (this.platform === "darwin") {
+      provider.keyStorage = "local";
+      provider.hasApiKey = Boolean(settings.apiKey);
+      provider.requiresApiKeyReentry = Boolean(settings.encryptedApiKey);
+      if (provider.requiresApiKeyReentry) provider.apiKeyRequired = true;
+    } else {
+      provider.hasApiKey = Boolean(settings.encryptedApiKey);
+      provider.encryptionAvailable = this.encryptionAvailable();
+    }
+    if (this.imageProfile) return provider;
     return {
-      baseUrl: settings.baseUrl,
-      model: settings.model,
+      ...provider,
       wireApi: settings.wireApi,
       reasoningEffort: settings.reasoningEffort,
       endpointUrl: providerEndpoint(settings.baseUrl, settings.wireApi),
-      hasApiKey: Boolean(settings.encryptedApiKey),
-      apiKeyRequired: apiKeyRequired(settings.baseUrl),
-      encryptionAvailable: this.encryptionAvailable(),
       promptVersion: PROMPT_VERSION,
     };
   }
@@ -1158,17 +1170,25 @@ class AiService {
   async _persistSettings(settings) {
     const snapshot = JSON.stringify(settings, null, 2);
     const directory = path.dirname(this.filePath);
-    const temporaryPath = `${this.filePath}.tmp`;
-    const writeSnapshot = async () => {
-      await fs.mkdir(directory, { recursive: true });
-      await fs.writeFile(temporaryPath, snapshot, { encoding: "utf8", mode: 0o600 });
+    const temporaryPath = `${this.filePath}.${randomUUID()}.tmp`;
+    await fs.mkdir(directory, { recursive: true });
+    try {
+      await fs.writeFile(temporaryPath, snapshot, { encoding: "utf8", mode: 0o600, flag: "wx" });
       await fs.rename(temporaryPath, this.filePath);
-    };
-    this.writeQueue = this.writeQueue.then(writeSnapshot, writeSnapshot);
+    } catch (error) {
+      if (error.code !== "EEXIST") await fs.rm(temporaryPath, { force: true }).catch(() => {});
+      throw error;
+    }
+  }
+
+  saveSettings(payload = {}) {
+    // Serialize read-modify-write so a concurrent model change cannot restore a cleared key.
+    const save = () => this._saveSettings(payload);
+    this.writeQueue = this.writeQueue.then(save, save);
     return this.writeQueue;
   }
 
-  async saveSettings(payload = {}) {
+  async _saveSettings(payload) {
     const current = await this._loadSettings();
     const base = typeof payload.baseUrl === "string" ? payload.baseUrl : current.baseUrl;
     const nextBaseUrl = this.imageProfile ? imageServiceBase(base) : normalizeBaseUrl(base);
@@ -1183,16 +1203,19 @@ class AiService {
       reasoningEffort: normalizeReasoningEffort(typeof payload.reasoningEffort === "string" ? payload.reasoningEffort : current.reasoningEffort),
       updatedAt: this.now(),
     };
-    if (Object.hasOwn(payload, "apiKey") && payload.apiKey !== undefined) {
+    const keyProvided = Object.hasOwn(payload, "apiKey") && payload.apiKey !== undefined;
+    if (keyProvided || endpointOriginChanged) {
+      delete next.apiKey;
+      delete next.encryptedApiKey;
+    }
+    if (keyProvided) {
       const apiKey = compactText(payload.apiKey, MAX_API_KEY_LENGTH);
-      if (!apiKey) next.encryptedApiKey = "";
-      else {
+      if (apiKey && this.platform === "darwin") next.apiKey = apiKey;
+      else if (apiKey) {
         if (!this.encryptionAvailable()) throw new AiServiceError("ENCRYPTION_UNAVAILABLE", "当前系统无法安全保存 API Key");
         try { next.encryptedApiKey = this.safeStorage.encryptString(apiKey).toString("base64"); }
         catch (error) { throw new AiServiceError("ENCRYPTION_FAILED", "API Key 加密失败", { cause: error }); }
       }
-    } else if (endpointOriginChanged) {
-      next.encryptedApiKey = "";
     }
     await this._persistSettings(next);
     this.settings = next;
@@ -1200,16 +1223,21 @@ class AiService {
   }
 
   async _credentials() {
-    const settings = await this._loadSettings();
-    return { settings, apiKey: this._resolveApiKey(settings, settings.baseUrl) };
+    const saved = await this._loadSettings();
+    const { apiKey: _apiKey, encryptedApiKey: _encryptedApiKey, ...settings } = saved;
+    return { settings, apiKey: this._resolveApiKey(saved, settings.baseUrl) };
   }
 
   _resolveApiKey(settings, baseUrl, draftKey) {
     if (this.imageProfile && !baseUrl) throw new AiServiceError("INVALID_SETTINGS", "请先保存生图服务地址");
-    const canReuseKey = draftKey === undefined && settings.encryptedApiKey && settings.baseUrl
+    const canReuseKey = draftKey === undefined && settings.baseUrl
       && new URL(baseUrl).origin === new URL(settings.baseUrl).origin;
-    if (!canReuseKey) {
-      const apiKey = compactText(draftKey, MAX_API_KEY_LENGTH);
+    if (this.platform === "darwin" && canReuseKey && settings.encryptedApiKey) {
+      const tab = this.imageProfile ? "AI 生图模型" : "LLM 文案模型";
+      throw new AiServiceError("API_KEY_MISSING", "请在「全局设置 → " + tab + "」重新填写并保存一次 API Key");
+    }
+    if (!canReuseKey || !settings.encryptedApiKey) {
+      const apiKey = canReuseKey ? settings.apiKey || "" : compactText(draftKey, MAX_API_KEY_LENGTH);
       if (!apiKey && apiKeyRequired(baseUrl)) throw new AiServiceError("API_KEY_MISSING", "请先配置 AI 服务 API Key");
       return apiKey;
     }
@@ -1291,14 +1319,14 @@ class AiService {
     this._throwIfJobStopped(job);
   }
 
-  async _fetchCompletion({ settings, apiKey, messages, controller, job, maxTokens = 8_192, progressContext = {}, forceBuffered = false, allowBufferedFallback = true, retryAttempt = 0, timeoutMs }) {
+  async _fetchCompletion({ settings, apiKey, messages, controller, job, maxTokens = 8_192, progressContext = {}, forceBuffered = false, allowBufferedFallback = true, retryAttempt = 0, clone = false }) {
     this._throwIfJobStopped(job);
     if (controller.signal.aborted) throw this._jobAbortError(job);
     const endpoint = providerEndpoint(settings.baseUrl, settings.wireApi);
-    const streaming = Boolean(job)
+    const streaming = (clone || Boolean(job))
       && !forceBuffered
       && !this.nonStreamingEndpoints.has(endpoint)
-      && !job.bufferedEndpoints.has(endpoint);
+      && !job?.bufferedEndpoints.has(endpoint);
     const body = JSON.stringify(providerRequestPayload(settings, messages, maxTokens, { stream: streaming }));
     const bodyBytes = Buffer.byteLength(body, "utf8");
     const remainingJobMs = job?.deadlineAt ? job.deadlineAt - Date.now() : this.controlTimeoutMs;
@@ -1324,7 +1352,7 @@ class AiService {
     const abortAttempt = () => attemptController.abort();
     controller.signal.addEventListener("abort", abortAttempt, { once: true });
     let timedOut = false;
-    const requestTimeoutMs = timeoutMs ?? this._requestTimeoutMs(settings, bodyBytes, remainingJobMs, Boolean(job));
+    const requestTimeoutMs = clone ? this.timeoutMs : this._requestTimeoutMs(settings, bodyBytes, remainingJobMs, Boolean(job));
     let timeout = null;
     const armTimeout = () => {
       clearTimeout(timeout);
@@ -1375,10 +1403,11 @@ class AiService {
         } catch { /* never surface an HTML error page */ }
         if (providerMessage && apiKey) providerMessage = providerMessage.replaceAll(apiKey, "[REDACTED]");
         if (providerType && apiKey) providerType = providerType.replaceAll(apiKey, "[REDACTED]");
+        const rejection = (providerMessage + " " + providerType).replaceAll("_", " ");
         const streamRejected = streaming
           && allowBufferedFallback
           && [400, 415, 422].includes(Number(response.status))
-          && (response.status === 415 || /stream|upstream request failed/i.test(`${providerMessage} ${providerType}`));
+          && (clone ? /\bstream(?:ing)?\b|流式/i.test(rejection) : response.status === 415 || /stream/i.test(rejection));
         if (streamRejected) {
           if (job) this._progress(job, { ...progressContext, activity: "stream_fallback", message: "中转站未接受流式请求，正在自动切换为兼容接收模式" });
           clearTimeout(timeout);
@@ -1393,6 +1422,7 @@ class AiService {
             progressContext,
             forceBuffered: true,
             allowBufferedFallback: false,
+            clone,
           });
           this.nonStreamingEndpoints.add(endpoint);
           return content;
@@ -1409,8 +1439,9 @@ class AiService {
       const readStream = async (streamResponse) => {
         if (job && !streaming) this._beginStream(job, progressContext);
         const content = await readProviderEventStream(streamResponse, this.maxResponseBytes, settings.wireApi, {
-          onChunk: armTimeout,
-          onDelta: (delta) => this._queueStreamDelta(job, delta, progressContext),
+          // A keep-alive alone is not progress towards a complete draft.
+          onChunk: clone ? undefined : armTimeout,
+          onDelta: clone ? armTimeout : (delta) => this._queueStreamDelta(job, delta, progressContext),
         });
         this._flushStream(job, progressContext);
         if (controller.signal.aborted) throw this._jobAbortError(job);
@@ -1451,15 +1482,13 @@ class AiService {
           { retryable: true, attemptTimeout: true, cause: error },
         );
       }
-      if (streaming && allowBufferedFallback && isStreamTransportFailure(error)) {
-        if (job) {
-          this._beginStream(job, progressContext);
-          this._progress(job, {
-            ...progressContext,
-            activity: "stream_fallback",
-            message: "中转站流式连接中断，正在以非流式兼容模式重试当前批次",
-          });
-        }
+      if (job && streaming && allowBufferedFallback && isStreamTransportFailure(error)) {
+        this._beginStream(job, progressContext);
+        this._progress(job, {
+          ...progressContext,
+          activity: "stream_fallback",
+          message: "中转站流式连接中断，正在以非流式兼容模式重试当前批次",
+        });
         clearTimeout(timeout);
         controller.signal.removeEventListener("abort", abortAttempt);
         const content = await this._fetchCompletion({
@@ -1544,7 +1573,7 @@ class AiService {
       return createImageEditor({ ...credentials, endpoint: modelsUrl(credentials.settings.baseUrl).replace(/\/models$/, "/images/edits") });
     }
     return async (messages, controller) => {
-      const content = await this._fetchCompletion({ ...credentials, messages, controller, maxTokens: 8192, timeoutMs: 120000 });
+      const content = await this._fetchCompletion({ ...credentials, messages, controller, clone: true });
       return parseJsonContent(content);
     };
   }

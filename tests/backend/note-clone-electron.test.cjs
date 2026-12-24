@@ -145,6 +145,7 @@ async function run() {
 async function verifyGeneration({ contents, evaluate, owner, tab, editor, accountView, leftPath, visits }) {
   const requests = [];
   const batchCalls = [];
+  const writingGate = Promise.withResolvers();
   const retryGate = Promise.withResolvers();
   let batch = false;
   const original = fs.readFileSync(path.join(__dirname, '../../frontend/public/assets/app-icon-32.png'));
@@ -152,9 +153,18 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
   const server = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    requests.push({ path: request.url, bytes: Buffer.concat(chunks) });
+    requests.push({ path: request.url, bytes: Buffer.concat(chunks), authorization: request.headers.authorization });
     response.setHeader('content-type', 'application/json');
     const text = { title: '仿写标题', body: '新正文', tags: ['新话题'], images: batch ? batchImages.map((_, i) => '配图' + i) : ['封面'] };
+    if (request.url.endsWith('/completions') && requests.length === 2) {
+      response.setHeader('content-type', 'text/event-stream');
+      const content = JSON.stringify(text);
+      const delta = part => 'data: ' + JSON.stringify({ choices: [{ delta: { content: part } }] }) + '\n\n';
+      response.write(delta(content.slice(0, 8)));
+      await writingGate.promise;
+      response.end(delta(content.slice(8)) + 'data: [DONE]\n\n');
+      return;
+    }
     if (batch && request.url.endsWith('/edits')) {
       const number = Number(requests.at(-1).bytes.toString().match(/第 (\d+)\/8 张/)?.[1]);
       batchCalls.push(number);
@@ -174,8 +184,8 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     await once(server, 'listening');
     const address = `http://127.0.0.1:${server.address().port}`;
     globalThis.fetch = (url, options) => url === image || batchImages.includes(url) ? Promise.resolve(new Response(original, { headers: { 'content-type': 'image/png' } })) : realFetch(url, options);
-    await evaluate(`collectorDesktop.ai.saveSettings({ baseUrl: '${address}', model:'fake-text', wireApi:'chat_completions' })`);
-    await evaluate(`collectorDesktop.imageModel.saveSettings({ baseUrl: '${address}/v1/images/edits', model: 'fake-image' })`);
+    await evaluate(`collectorDesktop.ai.saveSettings({ baseUrl: '${address}', model:'fake-text', wireApi:'chat_completions', apiKey: 'fake-text-key' })`);
+    await evaluate(`collectorDesktop.imageModel.saveSettings({ baseUrl: '${address}/v1/images/edits', model: 'fake-image', apiKey: 'fake-image-key' })`);
     await evaluate('collectorDesktop.imageModel.testConnection()');
     await tab('笔记采集');
     const newId = '65a200000000000000000002';
@@ -185,6 +195,10 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     const action = `document.querySelector('.panel-route:not([hidden]) button[aria-label="一键复刻：AI测试"]')`;
     await waitFor(() => evaluate(`!!${action}`), '一键复刻');
     await evaluate(`${action}.click()`);
+    await waitFor(() => requests.length >= 2 && evaluate("/已用时 [1-9][0-9]* 秒/.test(document.querySelector('.clone-status[data-stage=writing]')?.textContent)"), '文案生成计时');
+    assert.equal(requests.length, 2, '文案完成后才开始配图');
+    assert.equal(JSON.parse(requests[1].bytes).stream, true);
+    writingGate.resolve();
     const ready = `!!document.querySelector('.clone-status[data-stage=done]') && document.querySelector('#clone-title')?.value === '仿写标题' && document.querySelector('.clone-hero img')?.naturalWidth === 48`;
     await waitFor(() => evaluate(ready), 'AI生成图片与文案');
     assert.equal(leftPath(), `/explore/${newId}`);
@@ -195,6 +209,7 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     assert.equal(await evaluate(`document.querySelectorAll('.clone-steps .complete').length`), 3);
     assert.equal(await evaluate(`${editor}.value`), '新正文');
     assert.deepEqual(requests.map(item => item.path), ['/v1/images/edits', '/v1/chat/completions', '/v1/images/edits']);
+    assert.deepEqual(requests.map(item => item.authorization), ['Bearer fake-image-key', 'Bearer fake-text-key', 'Bearer fake-image-key']);
     assert.ok(requests[2].bytes.includes(original));
     assert.doesNotMatch(requests[1].bytes.toString(), /xsec_token|fixture.xhscdn/);
     if (process.env.XHS_TEST_SCREENSHOTS) fs.writeFileSync(path.join(process.env.XHS_TEST_SCREENSHOTS, 'draft.png'), (await contents.capturePage()).toPNG());
@@ -264,7 +279,7 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     assert.deepEqual(batchCalls.slice(11), [7]);
     assert.equal(requests.filter(item => item.path.endsWith('/completions')).length, 3, '重试图片不重写文案');
     console.log('PASS: retry only 3/7/8 in parallel, then retry only 7, preserving all other images and text');
-  } finally { retryGate.resolve(); globalThis.fetch = realFetch; server.close(); }
+  } finally { writingGate.resolve(); retryGate.resolve(); globalThis.fetch = realFetch; server.close(); }
 }
 
 require('../../backend/main.cjs');

@@ -267,10 +267,10 @@ async function main() {
 
   const { directory, filePath } = await createTempSettingsPath();
   const safeStorage = makeSafeStorage();
+  const encryptedSettings = { filePath, safeStorage, platform: "win32" };
   const observedRequests = [];
   const service = new AiService({
-    filePath,
-    safeStorage,
+    ...encryptedSettings,
     fetchImpl: async (url, options) => {
       observedRequests.push({ url, options });
       return completionResponse("OK");
@@ -314,8 +314,7 @@ async function main() {
 
   const restartedRequests = [];
   const restartedService = new AiService({
-    filePath,
-    safeStorage,
+    ...encryptedSettings,
     fetchImpl: async (url, options) => {
       restartedRequests.push({ url, options });
       return completionResponse("OK");
@@ -1088,8 +1087,7 @@ async function main() {
   }, { senderId: 78 }), (error) => error?.code === "INVALID_REQUEST");
 
   const oversizedService = new AiService({
-    filePath,
-    safeStorage,
+    ...encryptedSettings,
     maxBatchRecords: 1,
     maxBatches: 1,
     fetchImpl: async () => { throw new Error("超批次请求不得访问网络"); },
@@ -1103,8 +1101,7 @@ async function main() {
   }, { senderId: 79 }), (error) => error?.code === "REQUEST_TOO_LARGE");
 
   const malformedService = new AiService({
-    filePath,
-    safeStorage,
+    ...encryptedSettings,
     fetchImpl: async () => completionResponse({}),
   });
   await assert.rejects(malformedService.analyze({
@@ -1114,8 +1111,7 @@ async function main() {
 
   let budgetCalls = 0;
   const budgetService = new AiService({
-    filePath,
-    safeStorage,
+    ...encryptedSettings,
     maxBatchRecords: 1,
     maxProviderCalls: 1,
     fetchImpl: async (_url, options) => {
@@ -1156,8 +1152,7 @@ async function main() {
   assert.equal(emptyResult.provider.baseUrl, DEFAULT_BASE_URL);
 
   const cancellingService = new AiService({
-    filePath,
-    safeStorage,
+    ...encryptedSettings,
     timeoutMs: 5_000,
     fetchImpl: (_url, options) => new Promise((_resolve, reject) => {
       const rejectAbort = () => reject(new Error("aborted"));
@@ -1177,8 +1172,7 @@ async function main() {
   await assert.rejects(pending, (error) => error?.code === "CANCELLED");
 
   const concurrentService = new AiService({
-    filePath,
-    safeStorage,
+    ...encryptedSettings,
     timeoutMs: 5_000,
     fetchImpl: (_url, options) => new Promise((_resolve, reject) => {
       const rejectAbort = () => reject(new Error("aborted"));
@@ -1219,8 +1213,7 @@ async function main() {
   await replacementRejected;
 
   const timeoutService = new AiService({
-    filePath,
-    safeStorage,
+    ...encryptedSettings,
     timeoutMs: 20,
     fetchImpl: (_url, options) => new Promise((_resolve, reject) => {
       options.signal.addEventListener("abort", () => reject(new Error("timeout abort")), { once: true });
@@ -1230,6 +1223,7 @@ async function main() {
 
   const unavailablePath = path.join(directory, "unavailable.json");
   const unavailableService = new AiService({
+    platform: "win32",
     filePath: unavailablePath,
     safeStorage: { ...safeStorage, isEncryptionAvailable: () => false },
     fetchImpl: async () => completionResponse("OK"),

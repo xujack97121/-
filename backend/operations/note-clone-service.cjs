@@ -4,10 +4,13 @@ const { downloadReference } = require('../ai/reference-images.cjs');
 
 const IMAGE_CONCURRENCY = 3;
 
-function failure(error) {
-  if (error?.name === 'TimeoutError' || error?.code === 'TIMEOUT') return '请求超时，请核实服务商记录后手动重试';
+function failure(error, stage) {
+  if (error?.name === 'TimeoutError' || error?.code === 'TIMEOUT') {
+    const operation = stage === 'writing' ? '文案生成' : '请求';
+    return operation + '超时，请核实服务商记录后手动重试';
+  }
   if (['API_KEY_MISSING', 'INVALID_SETTINGS', 'ENCRYPTION_UNAVAILABLE', 'DECRYPTION_FAILED'].includes(error?.code)) return error.message;
-  if (error?.code && !['HTTP_ERROR', 'INVALID_RESPONSE', 'NETWORK_ERROR'].includes(error.code)) return '任务失败，请检查模型设置和本地存储';
+  if (error?.code && !['HTTP_ERROR', 'INVALID_RESPONSE', 'NETWORK_ERROR', 'PROVIDER_ERROR'].includes(error.code)) return '任务失败，请检查模型设置和本地存储';
   return String(error?.message || '请求失败').split(/https?:\/\//)[0].slice(0, 180);
 }
 
@@ -60,7 +63,7 @@ class NoteCloneService {
       if (mode === 'regenerate' && (!saved?.text || !['title', 'body', 'tags', 'image'].includes(target.field))) throw new Error('请选择已生成的内容');
       if (mode === 'regenerate' && target.field === 'image' && (!Number.isInteger(target.index) || !saved.slots[target.index])) throw new Error('图片序号无效');
       const state = job.state = { accountId, sourceId, slots: [], ...saved, active: true,
-        runId: randomUUID(), stage: 'checking', notice: '', index: null, drawingIndices: [], settingsTab: '' };
+        runId: randomUUID(), stage: 'checking', writingStartedAt: null, notice: '', index: null, drawingIndices: [], settingsTab: '' };
       // Images finish independently. Commit snapshots in revision order before exposing their assets.
       let writes = Promise.resolve();
       const publish = patch => {
@@ -84,7 +87,7 @@ class NoteCloneService {
       } catch (error) {
         const stopped = job.controller.signal.aborted;
         await publish({ active: false, stage: stopped ? 'stopped' : 'failed', index: null, drawingIndices: [],
-          notice: stopped ? '已停止，已完成的内容已保留。' : failure(error) });
+          notice: stopped ? '已停止，已完成的内容已保留。' : failure(error, state.stage) });
       }
       return state;
     } finally {
@@ -127,7 +130,7 @@ class NoteCloneService {
       this.prepared.get(context)?.delete(state.sourceId);
     }
     if (needsText) {
-      await publish({ stage: 'writing' });
+      await publish({ stage: 'writing', writingStartedAt: Date.now() });
       signal.throwIfAborted();
       const text = await rewriteNote(complete, state.source, controller);
       signal.throwIfAborted();

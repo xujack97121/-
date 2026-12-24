@@ -87,7 +87,7 @@ try {
   await page.getByLabel("模型", { exact: true }).fill("test-new-model");
   await page.getByLabel("推理强度").selectOption("");
   await page.getByRole("button", { name: "保存设置", exact: true }).click();
-  await page.getByText("设置已保存，API Key 已加密保留，关闭或重启后仍会继续使用。", { exact: true }).waitFor();
+  await page.getByText("设置已保存，重启后可继续使用此 API Key。", { exact: true }).waitFor();
   await page.getByRole("tab", { name: "通用", exact: true }).click();
   await page.getByRole("switch", { name: "网页静音", exact: true }).uncheck();
   assert.deepEqual(await page.evaluate(() => qa.muted.at(-1)), ["settings-test", false]);
@@ -120,7 +120,7 @@ try {
   await page.getByRole("button", { name: "更换 Key", exact: true }).click();
   await page.getByLabel("API Key", { exact: true }).fill("test-replacement-key");
   await page.getByRole("button", { name: "保存设置", exact: true }).click();
-  await page.getByLabel("已安全保存的 API Key", { exact: true }).waitFor();
+  await page.getByLabel("已保存的 API Key", { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => qa.saved.at(-1).apiKey), "test-replacement-key");
   assert.ok(!(await dialog.textContent()).includes("test-replacement-key"));
   await page.evaluate(() => { qa.failSave = true; });
@@ -166,7 +166,7 @@ try {
   await page.getByLabel("API Key", { exact: true }).fill("restored-test-key");
   await page.getByRole("button", { name: "保存并测试", exact: true }).click();
   await page.getByText(/连接成功，当前使用/).waitFor();
-  await page.getByLabel("已安全保存的 API Key", { exact: true }).waitFor();
+  await page.getByLabel("已保存的 API Key", { exact: true }).waitFor();
   await page.getByRole("button", { name: "关闭设置", exact: true }).click();
   await page.getByRole("button", { name: "分析评论", exact: true }).waitFor();
   await page.getByRole("button", { name: "数据看板", exact: true }).click();

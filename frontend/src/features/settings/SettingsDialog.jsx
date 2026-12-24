@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { IconAlertCircle, IconCircleCheck, IconLoader2, IconRefresh, IconSearch, IconSettings, IconShieldLock, IconTestPipe, IconTrash, IconX } from "@tabler/icons-react";
+import { IconAlertCircle, IconCircleCheck, IconKey, IconLoader2, IconRefresh, IconSearch, IconSettings, IconShieldLock, IconTestPipe, IconTrash, IconX } from "@tabler/icons-react";
 import "./settings.css";
 import { AppUpdatesSettings } from "./AppUpdates.jsx";
 const formatNumber = (value) => new Intl.NumberFormat("zh-CN").format(Number(value));
@@ -81,9 +81,12 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
   const endpointPreview = aiEndpointPreview(draft.baseUrl, draft.wireApi);
   const savedProvider = providerAddress(settings?.baseUrl);
   const provider = providerAddress(draft.baseUrl);
-  const endpointOriginChanged = Boolean(settings?.hasApiKey && provider && savedProvider?.origin !== provider.origin);
+  const localKey = settings?.keyStorage === "local";
+  const storedKey = settings?.hasApiKey || settings?.requiresApiKeyReentry;
+  const endpointOriginChanged = Boolean(storedKey && provider && savedProvider?.origin !== provider.origin);
+  const needsKey = settings?.requiresApiKeyReentry && !endpointOriginChanged;
   const canReuseKey = settings?.hasApiKey && !endpointOriginChanged && !draft.replaceApiKey;
-  const providerReady = Boolean(provider && !draft.clearApiKey && (draft.apiKey.trim() || canReuseKey || provider.local));
+  const providerReady = Boolean(provider && !draft.clearApiKey && (draft.apiKey.trim() || canReuseKey || (provider.local && !needsKey)));
   const canTestDraft = Boolean(providerReady && draft.model.trim());
   let keyStatusKind = "empty";
   let keyStatusText = provider?.local ? "未配置（可选）" : "未配置";
@@ -96,9 +99,12 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
   } else if (endpointOriginChanged) {
     keyStatusKind = "warning";
     keyStatusText = "更换站点后需重填";
+  } else if (needsKey) {
+    keyStatusKind = "warning";
+    keyStatusText = "升级后需重填";
   } else if (settings?.hasApiKey) {
     keyStatusKind = "saved";
-    keyStatusText = "已安全保存";
+    keyStatusText = localKey ? "已保存至本机" : "已加密保存";
   }
   const normalizedQuery = modelQuery.trim().toLowerCase();
   const availableModels = Array.isArray(modelCatalog?.models) ? modelCatalog.models : [];
@@ -184,13 +190,13 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
             <div className="ai-setting-label-row">
               <label htmlFor="ai-api-key">API Key</label>
               <span className={"ai-key-status " + keyStatusKind}>
-                {keyStatusKind === "saved" ? <IconCircleCheck size={13} /> : keyStatusKind === "warning" ? <IconAlertCircle size={13} /> : <IconShieldLock size={13} />}
+                {keyStatusKind === "saved" ? <IconCircleCheck size={13} /> : keyStatusKind === "warning" ? <IconAlertCircle size={13} /> : <IconKey size={13} />}
                 {keyStatusText}
               </span>
             </div>
             {settings?.hasApiKey && !draft.replaceApiKey && !draft.clearApiKey ? (
               <div className="ai-key-control">
-                <input id="ai-api-key" className="ai-key-masked" type="text" value="••••••••••••••••" readOnly aria-label="已安全保存的 API Key" />
+                <input id="ai-api-key" className="ai-key-masked" type="text" value="••••••••••••••••" readOnly aria-label="已保存的 API Key" />
                 <button className="ai-key-action" type="button" onClick={() => setDraft((current) => ({ ...current, replaceApiKey: true, apiKey: "", clearApiKey: false }))}>
                   <IconRefresh size={14} />更换 Key
                 </button>
@@ -202,7 +208,7 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
                   type="password"
                   value={draft.apiKey}
                   onChange={(event) => setDraft((current) => ({ ...current, apiKey: event.target.value, replaceApiKey: true, clearApiKey: false }))}
-                  placeholder={settings?.hasApiKey ? "输入新的 API Key" : provider?.local ? "本机服务可留空" : "输入 API Key"}
+                  placeholder={needsKey ? "重新输入 API Key" : settings?.hasApiKey ? "输入新的 API Key" : provider?.local ? "本机服务可留空" : "输入 API Key"}
                   autoComplete="new-password"
                 />
                 {settings?.hasApiKey && !draft.clearApiKey && (
@@ -212,22 +218,15 @@ function AiSettingsModal({ settings, draft, setDraft, busy, result, error, model
                 )}
               </div>
             )}
-            <small>
-              {draft.clearApiKey
-                ? "点击保存设置后才会清除；直接关闭窗口不会删除密钥。"
-                : draft.replaceApiKey && settings?.hasApiKey
-                  ? "输入新 Key 并保存后会覆盖原密钥；取消更换则继续使用原密钥。"
-                  : settings?.hasApiKey
-                    ? "为保护密钥，已保存内容不会回显；关闭窗口或重启程序后仍会继续使用。"
-                    : provider?.local
-                      ? "本机回环服务不强制要求密钥；如服务自身要求认证，可在此填写。"
-                      : "密钥加密保存于本机，只交给桌面主进程，不会返回分析页面。"}
-            </small>
+            {draft.clearApiKey ? <small>点击「保存设置」后清除已保存的密钥。</small> : <small>
+              {needsKey && !draft.apiKey.trim() && "旧版密钥已加密，请重新填写并保存一次。"}
+              {localKey ? "API Key 以明文保存在本机当前用户的设置文件中。" : "API Key 由系统加密保存在本机。"}
+            </small>}
           </div>
           {endpointOriginChanged && !draft.apiKey.trim() && !draft.clearApiKey && (
-            <div className="ai-settings-warning"><IconAlertCircle size={15} />中转站的域名、协议或端口已改变。为避免把旧 Key 发送给其他站点，保存时会清除旧 Key；请先点击“更换 Key”并输入新密钥。</div>
+            <div className="ai-settings-warning"><IconAlertCircle size={15} />服务地址的域名、协议或端口已改变。保存时会清除旧 Key，请填写新站点的密钥。</div>
           )}
-          {settings?.hasApiKey && (
+          {storedKey && (
             <label className="ai-clear-key">
               <input type="checkbox" checked={draft.clearApiKey} onChange={(event) => setDraft((current) => ({ ...current, clearApiKey: event.target.checked, replaceApiKey: false, apiKey: "" }))} />
               <IconTrash size={14} />保存设置时清除已保存的 API Key
@@ -396,9 +395,10 @@ function useModelSettings(aiApi, onSaved) {
     const nextSettings = saved || { ...aiSettings, ...publicPayload, hasApiKey: fallbackHasApiKey };
     setAiSettings(nextSettings);
     setAiSettingsDraft(settingsDraftOf(nextSettings));
-    if (!nextSettings.model) setAiSettingsResult("服务地址已保存。可获取模型列表或手填生图模型名称，然后再次保存。");
+    if (nextSettings.requiresApiKeyReentry) setAiSettingsResult("设置已保存，请重新填写旧版 API Key。");
     else if (Object.hasOwn(payload, "apiKey") && !payload.apiKey) setAiSettingsResult("设置已保存，API Key 已清除。");
-    else if (nextSettings.hasApiKey) setAiSettingsResult("设置已保存，API Key 已加密保留，关闭或重启后仍会继续使用。");
+    else if (!nextSettings.model) setAiSettingsResult("服务地址已保存。可获取模型列表或手填生图模型名称，然后再次保存。");
+    else if (nextSettings.hasApiKey) setAiSettingsResult("设置已保存，重启后可继续使用此 API Key。");
     else setAiSettingsResult("设置已保存，当前未配置 API Key。");
     onSaved?.();
     return nextSettings;

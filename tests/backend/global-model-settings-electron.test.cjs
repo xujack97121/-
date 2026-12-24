@@ -5,6 +5,11 @@ const path = require('node:path');
 const { app, BrowserWindow, session } = require('electron');
 
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'global-model-settings-')));
+if (process.platform === 'darwin') {
+  fs.writeFileSync(path.join(app.getPath('userData'), 'ai-settings.json'), JSON.stringify({
+    version: 2, model: 'previous-model', baseUrl: 'https://previous.example.test', encryptedApiKey: 'legacy-ciphertext',
+  }));
+}
 app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
 app.commandLine.appendSwitch('no-proxy-server');
 app.commandLine.appendSwitch('use-mock-keychain');
@@ -34,10 +39,25 @@ async function run() {
   await click(entry);
   await waitFor(() => evaluate(`!!document.querySelector('#settings-panel-ai fieldset:not(:disabled) #ai-model-name:not(:disabled)')`), '文本配置');
   const defaultModel = await evaluate(`document.querySelector('#ai-model-name').value`);
+  if (process.platform === 'darwin') {
+    assert.equal(defaultModel, 'previous-model');
+    assert.equal(await evaluate("document.querySelector('.ai-api-key-field').textContent.includes('升级后需重填')"), true);
+    assert.equal(await evaluate("document.querySelector('.ai-api-key-field').textContent.includes('明文')"), true);
+    assert.equal(await evaluate("document.querySelector('#ai-api-key').value"), '');
+    assert.equal(await evaluate("collectorDesktop.ai.getSettings().then(value => JSON.stringify(value).includes('legacy-ciphertext'))"), false);
+    await fill('#ai-api-key', 'reentered-test-key');
+    await click('.app-settings-modal footer .primary');
+    await waitFor(() => evaluate("!!document.querySelector('.ai-key-masked')"), '升级后重新保存文案密钥');
+    assert.equal(await evaluate("document.querySelector('.ai-key-status').textContent"), '已保存至本机');
+    await click('.ai-clear-key input');
+    await click('.app-settings-modal footer .primary');
+    await waitFor(() => evaluate("document.querySelector('.settings-feedback')?.textContent.includes('API Key 已清除')"), '清除文案密钥');
+  }
   await fill('#ai-model-name', 'unsaved-text-model');
   await click('#settings-tab-image');
   await fill('#settings-panel-image .ai-setting-field input', 'http://127.0.0.1:12345/v1');
   await fill('#ai-model-name', 'fixture-image');
+  await fill('#ai-api-key', 'fixture-image-key');
   await click('.app-settings-modal footer .primary');
   await waitFor(() => evaluate(`document.querySelector('.settings-feedback [role="status"]')?.textContent.includes('设置已保存')`), '保存生图配置');
   await click('#settings-tab-ai');
@@ -48,6 +68,8 @@ async function run() {
   await click(entry);
   await click('#settings-tab-image');
   await waitFor(() => evaluate(`document.querySelector('#ai-model-name')?.value === 'fixture-image'`), '恢复已保存的生图模型');
+  assert.equal(await evaluate("!!document.querySelector('.ai-key-masked')"), true);
+  assert.equal(await evaluate("collectorDesktop.imageModel.getSettings().then(value => JSON.stringify(value).includes('fixture-image-key'))"), false);
   const requests = [];
   session.defaultSession.protocol.handle('https', request => {
     requests.push([request.method, request.url, request.headers.get('Authorization')]);

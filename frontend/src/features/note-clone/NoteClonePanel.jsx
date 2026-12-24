@@ -29,6 +29,16 @@ function imageError(message) {
   return message;
 }
 
+function WritingProgress({ startedAt }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return <span aria-live="off">文案模型生成中，已用时 {seconds} 秒</span>;
+}
+
 function CoverPreview({ note, accountId }) {
   const container = useRef(null);
   const cover = useCover(accountId, note, container);
@@ -85,10 +95,14 @@ export function NoteClonePanel({ drafts, selectedId, sourceNote, onSelect, onCha
   const drawing = active ? state.drawingIndices ?? [] : [];
   const drawingText = drawing.length ? `正在生成第 ${drawing.map(i => i + 1).join('、')} 张` : '正在准备配图…';
   const stage = reading ? 'reading' : state?.stage || 'idle';
+  const retryWriting = (stage === 'failed' || stage === 'stopped') && source && !generated && !state.settingsTab;
+  const legacyTimeout = retryWriting && state.notice === '请求超时，请核实服务商记录后手动重试';
+  const notice = legacyTimeout ? '文案生成超时，请核实服务商记录后手动重试' : state?.notice;
   const previewOnly = Boolean(!originals.length && sourceNote?.coverUrl && !hasResult);
   const statusText = reading ? '正在左侧打开原笔记并读取图文…' : active
     ? stage === 'drawing' ? drawingText : '正在处理…'
-    : state?.notice || draft?.notice || '可编辑、复制或导出原稿。';
+    : notice || draft?.notice || '可编辑、复制或导出原稿。';
+  const startLabel = retryWriting ? '从文案重试' : '开始复刻';
   useEffect(() => {
     if (index >= originals.length) setIndex(0);
   }, [index, originals.length]);
@@ -122,7 +136,9 @@ export function NoteClonePanel({ drafts, selectedId, sourceNote, onSelect, onCha
         <div className="clone-signal">
           <TaskMotion stage={stage}/>
           <div className="clone-stage-copy"><strong>{reading ? '同步原笔记' : stages[stage] || '本地草稿'}</strong>
-            <span>{statusText}</span>
+            {stage === 'writing' && state.writingStartedAt
+              ? <WritingProgress key={state.runId} startedAt={state.writingStartedAt} />
+              : <span>{statusText}</span>}
             <StageTrack stage={stage} hasSource={Boolean(draft.detailRead || source)} generated={generated}/>
           </div>
         </div>
@@ -131,7 +147,7 @@ export function NoteClonePanel({ drafts, selectedId, sourceNote, onSelect, onCha
           {state?.settingsTab && <button className="button compact" onClick={() => onConfigure(state.settingsTab)}>配置{state.settingsTab === 'ai' ? '文案' : '生图'}模型</button>}
           {!api ? <span>AI 复刻仅在桌面版可用</span> : <>
             {generated && failedCount > 0 && <button className="button primary compact" disabled={reading || exporting} onClick={() => retry({ failedOnly: true })}><IconRefresh size={14}/>重试失败图片（{failedCount}）</button>}
-            {(!generated || hasPending) && <button className={failedCount ? 'button compact' : 'button primary compact'} disabled={reading || exporting || busy && !source} onClick={() => retry()}><IconSparkles size={14}/>{!generated ? '开始复刻' : failedCount ? '补齐全部缺图' : '继续生成'}</button>}
+            {(!generated || hasPending) && <button className={failedCount ? 'button compact' : 'button primary compact'} disabled={reading || exporting || busy && !source} onClick={() => retry()}><IconSparkles size={14}/>{!generated ? startLabel : failedCount ? '补齐全部缺图' : '继续生成'}</button>}
             {!hasResult && <button className="button compact" disabled={busy || reading} onClick={() => onRead(draft)}>补读详情</button>}
             {generated && slots.some(item => item.error?.includes('参考图过期')) && <button className="button compact" disabled={busy || reading || exporting} onClick={() => retry({ refresh: true, failedOnly: true })}>补读原图并重试</button>}
           </>}

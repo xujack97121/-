@@ -270,6 +270,7 @@ test('text adapter supports both protocols without sending analysis prompts', as
     const service = new AiService({ filePath: path.join(root, `${wireApi}.json`),
       safeStorage: { isEncryptionAvailable: () => false, encryptString() {}, decryptString() {} }, fetchImpl: async (url, options) => {
       const body = JSON.parse(options.body);
+      assert.equal(body.stream, true);
       assert.equal((body.input || body.messages)[0].content, '仿写');
       if (wireApi === 'responses') assert.equal(body.store, false);
       const content = JSON.stringify(output);
@@ -279,4 +280,40 @@ test('text adapter supports both protocols without sending analysis prompts', as
     const complete = await service.cloneProvider();
     assert.deepEqual(await complete([{ role: 'user', content: '仿写' }], new AbortController()), output);
   }
+});
+
+test('a stalled rewrite times out after eight idle minutes and retries from the saved source only on demand', async context => {
+  let reads = 0;
+  const { service, root, calls, store } = await fixture(context, { readDetail: async () => { reads++; return source; } });
+  const requested = Promise.withResolvers();
+  let requests = 0;
+  service.llm = new AiService({
+    filePath: path.join(root, 'llm.json'), platform: 'darwin',
+    fetchImpl: async (url, options) => {
+      requests++;
+      if (requests > 1) return Response.json({ output_text: JSON.stringify(output) });
+      return new Promise((resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+        requested.resolve(options.signal);
+      });
+    },
+  });
+  await service.llm.saveSettings({ baseUrl: 'https://relay.example', model: 'test', apiKey: 'fixture-key', wireApi: 'responses' });
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = service.start(account, note);
+  const signal = await requested.promise;
+  context.mock.timers.tick(480_000 - 1);
+  assert.equal(signal.aborted, false);
+  assert.equal((await service.getState(account.id, note.id)).stage, 'writing');
+  context.mock.timers.tick(1);
+  assert.equal(signal.aborted, true);
+  const failed = await pending;
+  assert.match(failed.notice, /文案生成超时/);
+  assert.equal(failed.stage, 'failed');
+  assert.equal(failed.text, undefined);
+  assert.equal((await store.read(account.id, note.id)).source.body, source.body);
+  assert.deepEqual([reads, requests, calls.length], [1, 1, 0]);
+  const retried = await service.start(account, note, 'retry');
+  assert.equal(retried.text.body, output.body);
+  assert.deepEqual([reads, requests, calls.length], [1, 2, source.images.length]);
 });

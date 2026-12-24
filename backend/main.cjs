@@ -1,7 +1,7 @@
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { pathToFileURL } = require("node:url");
-const { app, BrowserWindow, WebContentsView, ipcMain, net, safeStorage, screen, shell, session, dialog } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, net, screen, shell, session, dialog } = require("electron");
 const { createCaptureEngine, makeCaptureState, captureCount } = require('./capture/capture-engine.cjs');
 const { NoteCovers } = require('./capture/note-covers.cjs');
 const { platformHome, isPlatformPage, platformNavigationUrl, douyinVideoUrl, isXhsCapturePage } = require('./platform/content-platforms.cjs');
@@ -631,19 +631,16 @@ async function createWindow() {
     });
   }
   if (process.platform !== "darwin") mainWindow.setMenu(null);
-  if (!aiService) {
-    aiService = new AiService({
-      filePath: path.join(app.getPath("userData"), "ai-settings.json"),
-      safeStorage,
-      fetchImpl: (url, options) => net.fetch(url, options),
-    });
-  }
-  if (!imageModelService) {
-    imageModelService = new AiService({
-      profile: "image", filePath: path.join(app.getPath("userData"), "image-model-settings.json"),
-      safeStorage, fetchImpl: (url, options) => net.fetch(url, options),
-    });
-  }
+  const modelOptions = {
+    safeStorage: process.platform === "darwin" ? undefined : require("electron").safeStorage,
+    fetchImpl: (url, options) => net.fetch(url, options),
+  };
+  aiService ??= new AiService({
+    ...modelOptions, filePath: path.join(app.getPath("userData"), "ai-settings.json"),
+  });
+  imageModelService ??= new AiService({
+    ...modelOptions, profile: "image", filePath: path.join(app.getPath("userData"), "image-model-settings.json"),
+  });
   noteClones ??= new NoteCloneService({
     store: new CloneStore(path.join(app.getPath('userData'), 'clone-drafts')),
     llm: aiService, image: imageModelService, readDetail,

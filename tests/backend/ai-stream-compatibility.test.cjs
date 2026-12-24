@@ -39,6 +39,49 @@ async function serviceFor(t, fetchImpl, options = {}) {
   return service;
 }
 
+test("rewrite extends the idle timeout on streamed text but ignores keep-alives", async (t) => {
+  let signal, stream;
+  const service = await serviceFor(t, async (_url, options) => {
+    assert.equal(JSON.parse(options.body).stream, true);
+    signal = options.signal;
+    return new Response(new ReadableStream({
+      start(controller) {
+        stream = controller;
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+      },
+    }), { headers: { "Content-Type": "text/event-stream" } });
+  });
+  const complete = await service.cloneProvider();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = complete([], new AbortController());
+  t.mock.timers.tick(300_000);
+  stream.enqueue(Buffer.from(event({ type: "response.output_text.delta", delta: '{"title":"测试"}' })));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(300_000);
+  assert.equal(signal.aborted, false);
+  stream.enqueue(Buffer.from(": keep-alive\n\n"));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(180_000);
+  assert.equal(signal.aborted, true);
+  await assert.rejects(pending, { code: "TIMEOUT" });
+});
+
+test("rewrite falls back for explicit stream rejection only and never resubmits a disconnected request", async (t) => {
+  const modes = [];
+  const service = await serviceFor(t, async (_url, options) => {
+    modes.push(JSON.parse(options.body).stream);
+    if (modes.length === 1) throw new Error("ECONNRESET");
+    if (modes.length === 2) return Response.json({ error: { message: "Upstream request failed" } }, { status: 400 });
+    if (modes.length === 3) return Response.json({ error: { message: "stream unsupported" } }, { status: 400 });
+    return Response.json({ output_text: '{"title":"测试"}' });
+  });
+  const complete = await service.cloneProvider();
+  await assert.rejects(complete([], new AbortController()), { code: "NETWORK_ERROR" });
+  await assert.rejects(complete([], new AbortController()), { code: "HTTP_ERROR" });
+  assert.deepEqual(await complete([], new AbortController()), { title: "测试" });
+  assert.deepEqual(modes, [true, true, true, false]);
+});
+
 test("connection test accepts SSE even when the relay ignores stream:false", async (t) => {
   let calls = 0;
   const service = await serviceFor(t, async (url, options) => {
