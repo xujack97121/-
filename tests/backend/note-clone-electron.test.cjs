@@ -27,6 +27,12 @@ async function waitFor(check, label) {
   throw new Error(`超时：${label}`);
 }
 
+async function reloadWorkspace(contents) {
+  const loaded = once(contents, 'did-finish-load', { signal: AbortSignal.timeout(12000) });
+  contents.reload();
+  await loaded;
+}
+
 async function run() {
   await app.whenReady();
   await waitFor(() => BrowserWindow.getAllWindows()[0], '主窗口');
@@ -136,8 +142,8 @@ async function run() {
   await waitFor(() => evaluate(`!!document.querySelector('.clone-empty')`), '另一账号没有草稿');
   await evaluate(`collectorDesktop.accounts.switch(${JSON.stringify(owner.id)})`);
   await waitFor(() => evaluate(`${editor}?.value === '我修改的正文'`), '恢复账号');
-  contents.reload();
-  await waitFor(() => evaluate(`${editor}?.value === '我修改的正文'`).catch(() => false), '重载后恢复本地草稿');
+  await reloadWorkspace(contents);
+  await waitFor(() => evaluate(`${editor}?.value === '我修改的正文'`), '重载后恢复本地草稿');
   await verifyGeneration({ contents, evaluate, owner, tab, editor, accountView, leftPath, visits });
   console.log('PASS: isolated Electron search/author clone, actual IPC + fixture detail, media, edits, duplicate, account isolation and reload');
 }
@@ -223,18 +229,19 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     await waitFor(() => evaluate(`${ready} && !document.querySelector('.clone-status').textContent.includes('同步原笔记')`), '已有生成图文');
     assert.equal(requests.length, 3, '重复点击只同步左侧，不重复生成');
     await waitFor(() => evaluate(`JSON.parse(localStorage.getItem('${store}'))[${JSON.stringify(owner.id)}].drafts[0].textRevision`), '持久化');
-    contents.reload();
-    await waitFor(() => evaluate(ready).catch(() => false), '重载恢复生成图片');
+    await reloadWorkspace(contents);
+    await waitFor(() => evaluate(ready), '重载恢复生成图片');
     assert.equal(requests.length, 3);
     await tab('笔记采集');
     const firstCard = `document.querySelector('.panel-route:not([hidden]) button[aria-label="一键复刻：卡片标题"]')`;
     await evaluate(`${firstCard}.click()`);
-    const start = `Array.from(document.querySelectorAll('.clone-status button')).find(button => button.textContent === '开始复刻')`;
-    await waitFor(() => leftPath() === `/explore/${id}` && evaluate(`${start}?.disabled === false`), '已有草稿先同步，之后才可开始复刻');
+    const start = `document.querySelector('.clone-status[data-stage=failed] button.primary:enabled')`;
+    await waitFor(() => leftPath() === `/explore/${id}` && evaluate(`${editor}?.value === '我修改的正文' && ${start}?.textContent === '开始复刻'`), '恢复旧草稿并同步原笔记后可开始复刻');
     assert.equal(requests.length, 3);
     await accountView.webContents.loadURL(note.link.replace(id, newId));
     const visitsBeforeStart = visits.length;
     await evaluate(`${start}.click()`);
+    await waitFor(() => requests.length > 3, '开始复刻已请求文案');
     await waitFor(() => evaluate(ready), '开始复刻使用之前同步的原稿，并保存完整图文');
     assert.equal(visits.length, visitsBeforeStart, '开始复刻不得再次导航');
     assert.equal(leftPath(), `/explore/${newId}`);
@@ -250,6 +257,8 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     const batchButton = `document.querySelector('.panel-route:not([hidden]) button[aria-label="一键复刻：并行复刻"]')`;
     await waitFor(() => evaluate(`!!${batchButton}`), '多图笔记');
     await evaluate(`${batchButton}.click()`);
+    await waitFor(() => evaluate(`document.querySelector('.clone-panel select')?.value === '${batchId}'`), '打开多图草稿');
+    await waitFor(() => batchCalls.length >= 8, '八张图片均已请求');
     const retryButton = `document.querySelector('.clone-status[data-stage=partial] button.primary')`;
     await waitFor(() => evaluate(`${retryButton}?.textContent === '重试失败图片（3）'`), '三张失败可重试');
     assert.deepEqual(batchCalls.slice().sort(), [1, 2, 3, 4, 5, 6, 7, 8]);
@@ -279,6 +288,14 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     assert.deepEqual(batchCalls.slice(11), [7]);
     assert.equal(requests.filter(item => item.path.endsWith('/completions')).length, 3, '重试图片不重写文案');
     console.log('PASS: retry only 3/7/8 in parallel, then retry only 7, preserving all other images and text');
+  } catch (error) {
+    const panel = await evaluate(`({
+      stage: document.querySelector('.clone-status')?.dataset.stage,
+      message: document.querySelector('.clone-stage-copy > span')?.textContent,
+      preview: document.querySelector('.clone-hero img')?.naturalWidth,
+    })`).catch(() => null);
+    console.error('Clone fixture:', JSON.stringify({ panel, paths: requests.map(item => item.path), batchCalls }));
+    throw error;
   } finally { writingGate.resolve(); retryGate.resolve(); globalThis.fetch = realFetch; server.close(); }
 }
 
