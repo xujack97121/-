@@ -2,13 +2,19 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { validateImage } = require('../ai/reference-images.cjs');
+const { updateBrandFields } = require('../ai/brand-fields.mjs');
 
 class CloneStore {
   constructor(root) { this.root = root; }
 
+  accountDirectory(accountId) {
+    if (!accountId) throw new Error('无效的账号标识');
+    return path.join(this.root, createHash('sha256').update(accountId).digest('hex'));
+  }
+
   directory(accountId, sourceId) {
-    if (!accountId || !/^[a-f\d]{24}$/i.test(sourceId)) throw new Error('无效的草稿标识');
-    return path.join(this.root, createHash('sha256').update(accountId).digest('hex'), sourceId);
+    if (!/^[a-f\d]{24}$/i.test(sourceId)) throw new Error('无效的草稿标识');
+    return path.join(this.accountDirectory(accountId), sourceId);
   }
 
   async read(accountId, sourceId) {
@@ -26,12 +32,31 @@ class CloneStore {
     }
   }
 
-  async save(state) {
-    const dir = this.directory(state.accountId, state.sourceId);
-    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-    const temp = path.join(dir, `${randomUUID()}.tmp`);
-    await fs.writeFile(temp, JSON.stringify(state), { mode: 0o600 });
-    await fs.rename(temp, path.join(dir, 'state.json'));
+  save(state) {
+    return saveJson(path.join(this.directory(state.accountId, state.sourceId), 'state.json'), state);
+  }
+
+  async readBrand(accountId) {
+    try {
+      const file = path.join(this.accountDirectory(accountId), 'brand.json');
+      const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+      if (saved.accountId !== accountId || !Number.isSafeInteger(saved.revision) || !Array.isArray(saved.messages)) {
+        throw new Error('无效的品牌档案');
+      }
+      const fields = updateBrandFields({}, saved.fields);
+      return { accountId, revision: saved.revision, fields, messages: saved.messages };
+    } catch (error) {
+      if (error.code === 'ENOENT') return { accountId, revision: 0, messages: [], fields: {} };
+      throw new Error('读取品牌档案失败，请检查本地存储');
+    }
+  }
+
+  async saveBrand(profile) {
+    try {
+      await saveJson(path.join(this.accountDirectory(profile.accountId), 'brand.json'), profile);
+    } catch {
+      throw new Error('保存品牌档案失败，请检查本地存储后重试');
+    }
   }
 
   async put(state, bytes) {
@@ -59,7 +84,20 @@ class CloneStore {
   }
 
   removeAccount(accountId) {
-    return fs.rm(path.dirname(this.directory(accountId, '0'.repeat(24))), { recursive: true, force: true });
+    return fs.rm(this.accountDirectory(accountId), { recursive: true, force: true });
+  }
+}
+
+async function saveJson(file, value) {
+  const dir = path.dirname(file);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const temp = path.join(dir, randomUUID() + '.tmp');
+  try {
+    await fs.writeFile(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+    await fs.rename(temp, file);
+  } catch (error) {
+    if (error.code !== 'EEXIST') await fs.rm(temp, { force: true }).catch(() => {});
+    throw error;
   }
 }
 

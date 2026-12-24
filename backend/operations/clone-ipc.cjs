@@ -2,7 +2,8 @@ const { readNoteDetail } = require('../capture/note-clone.cjs');
 const { exportDraft } = require('./note-clone-export.cjs');
 
 function registerCloneIpc({ ipcMain, assertMainRenderer, requireContext, isActive, getService, chooseFolder }) {
-  for (const action of ['detail', 'start', 'retry', 'regenerate', 'cancel', 'state', 'asset', 'remove', 'export']) {
+  for (const action of ['detail', 'start', 'retry', 'regenerate', 'cancel', 'state', 'asset', 'remove', 'export',
+    'brand-read', 'brand-update', 'brand-cancel']) {
     ipcMain.handle(`note-clone:${action}`, async (event, payload) => {
       assertMainRenderer(event);
       const context = requireContext(payload?.accountId);
@@ -11,6 +12,9 @@ function registerCloneIpc({ ipcMain, assertMainRenderer, requireContext, isActiv
       const service = getService();
       const { sourceId, note, target, draft } = payload;
       switch (action) {
+        case 'brand-read': return service.brands.read(accountId);
+        case 'brand-update': return service.brands.update(context, payload, event.sender.id);
+        case 'brand-cancel': return service.brands.cancel(accountId);
         case 'detail': return service.prepare(context, note);
         case 'start': case 'retry': case 'regenerate':
           return service.start(context, note, action, target);

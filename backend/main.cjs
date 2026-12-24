@@ -477,6 +477,7 @@ function createAccountContext(metadata, initialUrl = platformHome(metadata.platf
 async function disposeAccountContext(context, { clearData = false } = {}) {
   if (!context || context.disposed) return;
   noteClones?.cancel(context.id);
+  noteClones?.brands.cancel(context.id);
   operationQueue.stop(context.id);
   directMessages?.stop(context.id);
   context.disposed = true;
@@ -585,7 +586,7 @@ function requireAiService() {
 }
 
 function assertIdleForUpdate() {
-  if (testingImage || noteClones?.jobs.size || aiService?.jobs.size || [...accountContexts.values()].some((context) => context.capture.active || context.capture.pendingStartRunId || context.operation.active || context.foregroundOperation?.active)) {
+  if (testingImage || noteClones?.jobs.size || noteClones?.brands.jobs.size || aiService?.jobs.size || [...accountContexts.values()].some((context) => context.capture.active || context.capture.pendingStartRunId || context.operation.active || context.foregroundOperation?.active)) {
     throw new Error("请先停止采集、自动化任务和 AI 分析，再安装更新。");
   }
 }
@@ -692,7 +693,10 @@ async function createWindow() {
   const rendererDevUrl = resolveRendererDevUrl(process.env.ELECTRON_RENDERER_URL, { isPackaged: app.isPackaged });
   mainRendererUrl = rendererDevUrl || pathToFileURL(rendererFilePath).href;
   const rendererId = mainWindow.webContents.id;
-  const cancelRendererAi = () => aiService?.cancelForSender(rendererId);
+  const cancelRendererAi = () => {
+    aiService?.cancelForSender(rendererId);
+    noteClones?.brands.cancelForSender(rendererId);
+  };
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     openSafeExternal(url);
     return { action: "deny" };
@@ -714,7 +718,7 @@ async function createWindow() {
   mainWindow.webContents.on("did-start-loading", () => {
     for (const context of accountContexts.values()) layoutCreatorPane(context, null);
   });
-  mainWindow.webContents.once("destroyed", () => aiService?.cancelForSender(rendererId));
+  mainWindow.webContents.once("destroyed", cancelRendererAi);
   mainWindow.webContents.on("did-finish-load", publishAccountsChanged);
   if (rendererDevUrl) mainWindow.loadURL(rendererDevUrl);
   else mainWindow.loadFile(rendererFilePath);
@@ -758,6 +762,7 @@ ipcMain.handle("accounts:remove", async (event, payload) => {
   assertMainRenderer(event);
   const context = requireContext(payload?.accountId);
   if (noteClones?.jobs.has(context.id)) throw new Error('请先停止该账号的复刻任务');
+  if (noteClones?.brands.jobs.has(context.id)) throw new Error('请先停止该账号的品牌访谈或等待保存完成');
   const removed = await accountRegistry.remove(context.id);
   await disposeAccountContext(context, { clearData: payload?.clearData !== false });
   if (payload.clearData !== false) await noteClones?.store.removeAccount(context.id);

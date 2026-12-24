@@ -60,7 +60,7 @@ function StageTrack({ stage, hasSource, generated }) {
   </ol>;
 }
 
-export function NoteClonePanel({ drafts, selectedId, sourceNote, onSelect, onChange, onDelete, onRead, readingId, onSource, onPublishPage, accountId, accountName, busy, onSearch, storageFailed, state, onConfigure, onGenerate, onCancel }) {
+export function NoteClonePanel({ drafts, selectedId, sourceNote, onSelect, onChange, onDelete, onRead, readingId, onSource, onPublishPage, accountId, accountName, busy, onSearch, storageFailed, state, onConfigure, onGenerate, onCancel, brand, onBrand }) {
   const draft = drafts.find(item => item.sourceId === selectedId) || drafts[0];
   const [feedback, setFeedback] = useState('');
   const [exporting, setExporting] = useState(false);
@@ -84,6 +84,7 @@ export function NoteClonePanel({ drafts, selectedId, sourceNote, onSelect, onCha
   const source = state?.source;
   const originals = source?.images ?? draft?.images ?? [];
   const generated = Boolean(state?.text);
+  const hasBrand = brand && Object.keys(brand.fields).length > 0;
   const active = Boolean(state?.active);
   const slots = state?.slots ?? [];
   const slot = slots[index];
@@ -107,7 +108,8 @@ export function NoteClonePanel({ drafts, selectedId, sourceNote, onSelect, onCha
     if (index >= originals.length) setIndex(0);
   }, [index, originals.length]);
   const redraw = (field, position) => {
-    if (draft.dirty[field] && !window.confirm('重新生成将替换此处的手动修改，继续吗？')) return;
+    const edited = field === 'copy' ? Object.values(draft.dirty).some(Boolean) : draft.dirty[field];
+    if (edited && !window.confirm('重新生成将替换此处的手动修改，继续吗？')) return;
     setCompare(false);
     onGenerate('regenerate', { field, index: position });
   };
@@ -157,6 +159,13 @@ export function NoteClonePanel({ drafts, selectedId, sourceNote, onSelect, onCha
       <div className="clone-source"><span title={accountName}>原笔记 · {draft.author || '未知作者'} · {draft.sourceTitle || draft.sourceId}</span>
         {draft.link && !busy && !reading && <a href={draft.link} onClick={event => onSource(event, { id: draft.sourceId, title: draft.sourceTitle, link: draft.link })}>查看原笔记 <IconExternalLink size={13}/></a>}
       </div>
+      {hasBrand && api && <div className="clone-brand">
+        <button type="button" className="button quiet compact" onClick={onBrand} title="查看品牌档案">
+          <span>{generated && state.brandRevision === brand.revision ? '文案已参考' : '当前品牌'} · {brand.fields.name || '品牌档案'}</span><IconArrowUpRight size={14}/>
+        </button>
+        {generated && <button type="button" className="button compact" disabled={active || reading || exporting || compare}
+          title="按最新档案重新生成标题、正文和话题" onClick={() => redraw('copy')}><IconSparkles size={14}/>按品牌重写文案</button>}
+      </div>}
       <div className="clone-layout">
         <section className="clone-media">
           <div className="clone-field-head"><b>{previewOnly ? '笔记封面' : hasResult && !compare ? `生成图片 ${completed}/${originals.length}` : `参考原图 ${originals.length}`}</b>

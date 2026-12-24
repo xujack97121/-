@@ -2,10 +2,11 @@ import { useCollectorWorkspaces } from './useCollectorWorkspaces.js';
 import { callDesktop, mergeQueue, resolveEventAccountId, downloadCsv } from './workbench-utils.js';
 import { AutomationPanel } from '../features/operations/AutomationPanel.jsx';
 import { SearchPanel, AuthorPanel } from '../features/notes/CollectionPanels.jsx';
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconChartBar,
   IconBolt,
+  IconTopologyStar3,
   IconCards,
   IconLock,
   IconSparkles,
@@ -29,6 +30,7 @@ import {
 import { CommentsPanel } from "../features/comments/CommentsPanel.jsx";
 import { NoteClonePanel } from "../features/note-clone/NoteClonePanel.jsx";
 import { useNoteClone } from '../features/note-clone/useNoteClone.js';
+import { useBrandProfile } from '../features/brand/useBrandProfile.js';
 import { TaskMotion } from '../features/motion/TaskMotion.jsx';
 import { buildCommentCollectionIndex, commentNoteId, commentNoteLink, updateCommentTaskStatus } from "../features/comments/comment-notes.js";
 import { CreatorDiscoveryPanel } from "../features/creators/CreatorDiscoveryPanel.jsx";
@@ -39,12 +41,15 @@ import { useAppUpdates } from "../features/settings/AppUpdates.jsx";
 import { DataDashboard } from "../features/dashboard/DataDashboard.jsx";
 import { platformOf, platformLabel, platformHome } from "../features/platforms/content-platforms.js";
 
+const BrandProfilePanel = lazy(() => import('../features/brand/BrandProfilePanel.jsx'));
+
 const tabs = [
   { id: "search", label: "笔记采集", icon: IconCards },
   { id: "comments", label: "笔记评论", icon: IconMessageCircle },
   { id: "creators", label: "找达人", icon: IconUsers },
   { id: "safe", label: "自动化", icon: IconBolt },
   { id: "drafts", label: "AI 草稿", icon: IconSparkles },
+  { id: "brand", label: "品牌档案", icon: IconTopologyStar3 },
 ];
 
 function StudioMark() {
@@ -574,6 +579,11 @@ export function App() {
   const captureRunning = Boolean(activeAccount?.capture?.active);
   const motionStage = captureRunning ? 'capture' : workspace.operation?.running || activeAccount?.operationActive ? 'running' : 'idle';
   const analysisOpen = analysisAccountId !== null;
+  const brandOpen = activeTab === 'brand' && !analysisOpen;
+  const brand = useBrandProfile({
+    accountId: activeAccountId, visible: brandOpen || activeTab === 'drafts',
+    preview: workspace.brand, savePreview: value => setWorkspaceSection('brand', value),
+  });
   const previewOpen = Boolean(creatorPreviewAccount && creatorPreviewAccount === activeAccountId && activeTab === "creators" && !analysisOpen);
   const paneOpen = previewOpen && typeof desktop?.creators?.setPaneBounds === "function";
 
@@ -636,7 +646,7 @@ export function App() {
 
   useEffect(() => {
     if (!desktopMode || !activeAccountId) return undefined;
-    if (analysisOpen || settingsTab || paneOpen || accountDialog) {
+    if (analysisOpen || brandOpen || settingsTab || paneOpen || accountDialog) {
       desktop.setBrowserBounds({ x: 0, y: 0, width: 1, height: 1 });
       return undefined;
     }
@@ -658,7 +668,7 @@ export function App() {
     window.addEventListener("resize", updateBounds);
     const frame = requestAnimationFrame(updateBounds);
     return () => { observer.disconnect(); window.removeEventListener("resize", updateBounds); cancelAnimationFrame(frame); };
-  }, [activeAccountId, analysisOpen, desktop, desktopMode, settingsTab, accountDialog, paneOpen, dashboardOpen]);
+  }, [activeAccountId, analysisOpen, brandOpen, desktop, desktopMode, settingsTab, accountDialog, paneOpen, dashboardOpen]);
 
   useEffect(() => {
     if (!desktopMode || typeof desktop?.setDataDashboardOpen !== "function") return;
@@ -965,8 +975,8 @@ export function App() {
         <button className="icon-button" type="button" title="全局设置" aria-label="全局设置" onClick={() => setSettingsTab('ai')}><IconSettings size={17} /></button>
       </header>
       <nav className="tabs" aria-label="采集模块">{visibleTabs.map(({ icon: Icon, ...tab }) => <button key={tab.id} type="button" className={mainTab === tab.id ? "active" : ""} aria-current={mainTab === tab.id ? "page" : undefined} disabled={tab.disabled || !activeAccountId} onClick={() => openWorkbenchTab(tab.id)}><Icon size={22} stroke={1.7} aria-hidden="true" />{tab.label}</button>)}</nav>
-      <div className={`workspace${paneOpen ? " creator-pane-open" : previewOpen ? " creator-preview-open" : ""}`}>
-        {!analysisOpen && <BrowserPane account={activeAccount} keyword={keyword} currentUrl={currentUrl} live={live} muted={muted} extensionMode={data.extensionMode} desktopMode={data.desktopMode} navigationBusy={browserNavigationBusy} onHome={goHome} onReload={reloadBrowser} onMuted={setMuted} onReturnToCards={creatorPreviewAccount && creatorPreviewAccount === activeAccountId && activeTab === "creators" ? () => setCreatorPreviewAccount("") : null} />}
+      <div className={`workspace${brandOpen ? " brand-open" : paneOpen ? " creator-pane-open" : previewOpen ? " creator-preview-open" : ""}`}>
+        {!analysisOpen && !brandOpen && <BrowserPane account={activeAccount} keyword={keyword} currentUrl={currentUrl} live={live} muted={muted} extensionMode={data.extensionMode} desktopMode={data.desktopMode} navigationBusy={browserNavigationBusy} onHome={goHome} onReload={reloadBrowser} onMuted={setMuted} onReturnToCards={creatorPreviewAccount && creatorPreviewAccount === activeAccountId && activeTab === "creators" ? () => setCreatorPreviewAccount("") : null} />}
         <section className="workbench">
           {analysisMounted && (
             <div className="analysis-route" hidden={!analysisOpen}>
@@ -986,7 +996,7 @@ export function App() {
             <div className="account-required"><IconUserCircle size={36} stroke={1.5} /><strong>先添加一个账号</strong><span>创建独立登录空间后，即可在左侧登录并开始采集。</span><button className="button primary" type="button" onClick={() => setAccountDialog({ mode: "add", suggestedName: "账号 1" })}>添加账号</button></div>
           ) : (
             <>
-              {mainTab !== 'drafts' && <div className="module-head">
+              {mainTab !== 'drafts' && !brandOpen && <div className="module-head">
                 <h1>{currentModule?.label}</h1>
                 {mainTab === 'search' && <span className="library-count" title={activeTab === 'search' && data.searchRound ? '本轮采集笔记数' : '已采集笔记数'}>{(activeTab === 'search' ? data.searchNotes : data.notes).length.toLocaleString()}</span>}
                 <TaskMotion stage={motionStage} variant="ribbon" />
@@ -1001,7 +1011,15 @@ export function App() {
               <div className="panel-route" hidden={activeTab !== "author"}><AuthorPanel accountId={activeAccountId} accountName={accountName} data={data} state={workspace.author} setState={(value) => setWorkspaceSection("author", value)} setCurrentUrl={setCurrentUrl} setLive={setLive} notify={panelNotify} openNote={openNote} onQueueComments={queueComments} onQueueOperations={queueOperations} onCollectComments={collectNoteComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={viewCollectedComments} onClone={cloneNote} /></div>
               {activeTab === 'drafts' && <div className="panel-route"><NoteClonePanel key={`${activeAccountId}:${editor.selectedId}`} {...editor} drafts={workspace.drafts} accountId={activeAccountId} accountName={accountName} busy={draftBusy} storageFailed={storageFailed}
                 onSelect={id => setUi({ selectedDraft: id })} onConfigure={setSettingsTab} onSearch={() => openWorkbenchTab(workspace.ui.draftFrom === 'author' ? 'author' : 'search')}
+                brand={brand.profile} onBrand={() => openWorkbenchTab('brand')}
                 onSource={openNote} onPublishPage={desktopMode ? () => callDesktop('navigate', activeAccountId, 'https://creator.xiaohongshu.com/publish/publish').catch(() => panelNotify('未能打开发布页，请检查网络或账号状态。', 'error')) : null} /></div>}
+              {brandOpen && <div className="panel-route">
+                <Suspense fallback={<div className="account-required" role="status">正在打开品牌档案…</div>}>
+                  <BrandProfilePanel key={activeAccountId} brand={brand} accountName={accountName}
+                    settingsRevision={settingsRevision} onConfigure={() => setSettingsTab('ai')}
+                    storageFailed={!desktopMode && storageFailed} />
+                </Suspense>
+              </div>}
               <div className="panel-route" hidden={activeTab !== "creators"}><CreatorDiscoveryPanel key={activeAccountId} accountId={activeAccountId} desktopMode={data.desktopMode} state={workspace.creators} setState={(value) => setWorkspaceSection("creators", value)} busy={creatorNavigationBusy} navigationBusy={creatorNavigationBusy} notify={panelNotify} onOpenProfile={openCreatorProfile} onOpenConversation={openCreatorConversation} onOpenTaskPage={openCreatorTaskPage} /></div>
               </>}
               <div className="panel-route" hidden={activeTab !== "comments"}><CommentsPanel key={activeAccountId} accountId={activeAccountId} accountName={accountName} data={data} state={workspace.commentsPanel} setState={(value) => setWorkspaceSection("commentsPanel", value)} tasks={commentTasks} onStart={collectNoteComments} onStop={stopCommentCollection} onOpen={openCommentNote} activeNoteId={activeCommentNoteId} starting={commentStarting} notify={panelNotify} downloadCsv={downloadCsv} active={activeTab === "comments"} settingsRevision={settingsRevision} runtimeStatus={runtimeStatuses[activeAccountId]} onConfigure={() => setSettingsTab("ai")} /></div>

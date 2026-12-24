@@ -148,8 +148,47 @@ async function run() {
   console.log('PASS: isolated Electron search/author clone, actual IPC + fixture detail, media, edits, duplicate, account isolation and reload');
 }
 
+function fillTextarea(evaluate, selector, value) {
+  return evaluate(`(() => {
+    const node = document.querySelector(${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(node, ${JSON.stringify(value)});
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+}
+
+async function verifyBrand({ contents, evaluate, owner, tab, accountView, interviews }) {
+  const chat = async message => {
+    await fillTextarea(evaluate, '.brand-composer textarea', message);
+    await waitFor(() => evaluate("!!document.querySelector('.brand-composer .primary:enabled')"), '访谈输入就绪');
+    await evaluate("document.querySelector('.brand-composer .primary').click()");
+  };
+  await tab('品牌档案');
+  await waitFor(() => evaluate("document.querySelectorAll('.brand-node').length === 9"), '品牌图谱');
+  await waitFor(() => accountView.getBounds().width <= 1, '品牌页隐藏账号网页');
+  await chat('我的品牌叫云杉，做轻户外装备');
+  await waitFor(() => evaluate("document.querySelector('.brand-center')?.textContent.includes('云杉')"), '访谈填写品牌名');
+  await chat('目标人群是通勤族，配图喜欢森林绿');
+  await waitFor(() => evaluate("document.querySelectorAll('.brand-node[data-linked=true]').length === 4"), '多轮访谈保留原信息');
+  assert.equal(interviews.length, 2);
+  assert.equal(interviews[1].fields.name, '云杉');
+  assert.equal(interviews[1].lastQuestion, '你想服务怎样的用户？');
+  await evaluate("document.querySelector('.brand-node[data-field=audience]').click()");
+  await waitFor(() => evaluate("document.querySelector('#brand-field-value')?.value === '通勤族'"), '编辑图谱');
+  await fillTextarea(evaluate, '#brand-field-value', '周末喜欢徒步的通勤族');
+  await evaluate("document.querySelector('.brand-editor .primary').click()");
+  const updated = "document.querySelector('.brand-node[data-field=audience]')?.textContent.includes('周末喜欢徒步')";
+  await waitFor(() => evaluate(updated), '修改画像');
+  await reloadWorkspace(contents);
+  await waitFor(() => evaluate(updated), '重载后恢复图谱');
+  assert.equal(await evaluate("document.querySelectorAll('.brand-message.user').length"), 2);
+  const otherId = await evaluate(`collectorDesktop.accounts.list().then(({ accounts }) => accounts.find(item => item.id !== ${JSON.stringify(owner.id)}).id)`);
+  await assert.rejects(evaluate(`collectorDesktop.brand.get(${JSON.stringify(otherId)})`), /对应的小红书账号/);
+  if (process.env.XHS_TEST_SCREENSHOTS) fs.writeFileSync(path.join(process.env.XHS_TEST_SCREENSHOTS, 'brand.png'), (await contents.capturePage()).toPNG());
+}
+
 async function verifyGeneration({ contents, evaluate, owner, tab, editor, accountView, leftPath, visits }) {
   const requests = [];
+  const interviews = [];
   const batchCalls = [];
   const writingGate = Promise.withResolvers();
   const retryGate = Promise.withResolvers();
@@ -159,9 +198,23 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
   const server = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    requests.push({ path: request.url, bytes: Buffer.concat(chunks), authorization: request.headers.authorization });
+    const bytes = Buffer.concat(chunks);
     response.setHeader('content-type', 'application/json');
-    const text = { title: '仿写标题', body: '新正文', tags: ['新话题'], images: batch ? batchImages.map((_, i) => '配图' + i) : ['封面'] };
+    if (request.url.endsWith('/completions')) {
+      const payload = JSON.parse(JSON.parse(bytes).messages[1].content);
+      if (payload.message) {
+        interviews.push(payload);
+        const turn = interviews.length === 1
+          ? { reply: '你想服务怎样的用户？', changes: { name: '云杉', intro: '轻户外装备' } }
+          : { reply: '你的主打产品是什么？', changes: { audience: '通勤族', visual: '森林绿' } };
+        response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(turn) } }] }));
+        return;
+      }
+    }
+    requests.push({ path: request.url, bytes, authorization: request.headers.authorization });
+    const rewrite = request.url.endsWith('/completions') && bytes.includes('新风格');
+    const text = { title: rewrite ? '品牌新标题' : '仿写标题', body: rewrite ? '品牌新正文' : '新正文',
+      tags: [rewrite ? '品牌新话题' : '新话题'], images: batch ? batchImages.map((_, i) => '配图' + i) : ['封面'] };
     if (request.url.endsWith('/completions') && requests.length === 2) {
       response.setHeader('content-type', 'text/event-stream');
       const content = JSON.stringify(text);
@@ -193,7 +246,9 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     await evaluate(`collectorDesktop.ai.saveSettings({ baseUrl: '${address}', model:'fake-text', wireApi:'chat_completions', apiKey: 'fake-text-key' })`);
     await evaluate(`collectorDesktop.imageModel.saveSettings({ baseUrl: '${address}/v1/images/edits', model: 'fake-image', apiKey: 'fake-image-key' })`);
     await evaluate('collectorDesktop.imageModel.testConnection()');
+    await verifyBrand({ contents, evaluate, owner, tab, accountView, interviews });
     await tab('笔记采集');
+    await waitFor(() => accountView.getBounds().width > 1, '切回笔记采集恢复账号网页');
     const newId = '65a200000000000000000002';
     contents.send('collector:capture', { accountId: owner.id, runId: 'second', kind: 'notes', notes: [
       { ...note, id: newId, link: note.link.replace(id, newId), title: 'AI测试' },
@@ -217,6 +272,12 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     assert.deepEqual(requests.map(item => item.path), ['/v1/images/edits', '/v1/chat/completions', '/v1/images/edits']);
     assert.deepEqual(requests.map(item => item.authorization), ['Bearer fake-image-key', 'Bearer fake-text-key', 'Bearer fake-image-key']);
     assert.ok(requests[2].bytes.includes(original));
+    const reference = JSON.parse(JSON.parse(requests[1].bytes).messages[1].content).brand;
+    assert.deepEqual(reference, { 品牌名: '云杉', 品牌简介: '轻户外装备', 用户画像: '周末喜欢徒步的通勤族', 视觉风格: '森林绿' });
+    assert.ok(requests[2].bytes.includes('森林绿'));
+    assert.doesNotMatch(requests[1].bytes.toString(), /你想服务怎样的用户/);
+    assert.ok(await evaluate("document.querySelector('.clone-brand')?.textContent.includes('文案已参考 · 云杉')"));
+    console.log('PASS: account-scoped brand interview, graph editing, reload, text and image generation prompts');
     assert.doesNotMatch(requests[1].bytes.toString(), /xsec_token|fixture.xhscdn/);
     if (process.env.XHS_TEST_SCREENSHOTS) fs.writeFileSync(path.join(process.env.XHS_TEST_SCREENSHOTS, 'draft.png'), (await contents.capturePage()).toPNG());
     await evaluate(`document.querySelector('.clone-media button[aria-pressed]').click()`);
@@ -288,6 +349,27 @@ async function verifyGeneration({ contents, evaluate, owner, tab, editor, accoun
     assert.deepEqual(batchCalls.slice(11), [7]);
     assert.equal(requests.filter(item => item.path.endsWith('/completions')).length, 3, '重试图片不重写文案');
     console.log('PASS: retry only 3/7/8 in parallel, then retry only 7, preserving all other images and text');
+    const imageCount = batchCalls.length;
+    const beforeRewrite = requests.length;
+    const slots = () => evaluate(`collectorDesktop.noteClone.getState(${JSON.stringify(owner.id)}, '${batchId}').then(state => state.slots)`);
+    const previousImages = await slots();
+    await evaluate("document.querySelector('.clone-brand .quiet').click()");
+    await waitFor(() => evaluate("!!document.querySelector('.brand-node[data-field=tone]')"), '从草稿进入品牌档案');
+    await evaluate("document.querySelector('.brand-node[data-field=tone]').click()");
+    await waitFor(() => evaluate("!!document.querySelector('#brand-field-value')"), '填写语气');
+    await fillTextarea(evaluate, '#brand-field-value', '新风格');
+    await evaluate("document.querySelector('.brand-editor .primary').click()");
+    await waitFor(() => evaluate("document.querySelector('.brand-node[data-field=tone]')?.textContent.includes('新风格')"), '保存新语气');
+    await tab('AI 草稿');
+    await waitFor(() => evaluate("!!document.querySelector('.clone-brand .button:not(.quiet):enabled')"), '按最新品牌重写');
+    await evaluate("document.querySelector('.clone-brand .button:not(.quiet)').click()");
+    await waitFor(() => evaluate("document.querySelector('#clone-body')?.value === '品牌新正文' && !!document.querySelector('.clone-status[data-stage=done]')"), '品牌重写完成');
+    assert.equal(await evaluate("document.querySelector('#clone-title').value"), '品牌新标题');
+    assert.equal(await evaluate("document.querySelector('#clone-tags').value"), '#品牌新话题');
+    assert.equal(batchCalls.length, imageCount);
+    assert.equal(requests.length, beforeRewrite + 1);
+    assert.deepEqual(await slots(), previousImages);
+    console.log('PASS: explicit brand rewrite refreshes title, body and topics without generating new images');
   } catch (error) {
     const panel = await evaluate(`({
       stage: document.querySelector('.clone-status')?.dataset.stage,

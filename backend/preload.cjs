@@ -87,6 +87,13 @@ contextBridge.exposeInMainWorld("collectorDesktop", {
   updates,
   directMessages,
   creators,
+  brand: Object.freeze({
+    get: accountId => ipcRenderer.invoke('note-clone:brand-read', { accountId }),
+    chat: (accountId, revision, message) => ipcRenderer.invoke('note-clone:brand-update', { accountId, revision, message }),
+    edit: (accountId, revision, changes) => ipcRenderer.invoke('note-clone:brand-update', { accountId, revision, changes }),
+    reset: (accountId, revision) => ipcRenderer.invoke('note-clone:brand-update', { accountId, revision, reset: true }),
+    cancel: accountId => ipcRenderer.invoke('note-clone:brand-cancel', { accountId }),
+  }),
   noteCovers: Object.freeze({
     get: (accountId, { id, sources, fromDetail }) => ipcRenderer.invoke('note-covers:get', { accountId, id, sources, fromDetail: fromDetail === true }),
   }),

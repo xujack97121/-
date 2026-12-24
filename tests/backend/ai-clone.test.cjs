@@ -31,6 +31,100 @@ async function fixture(testContext, overrides = {}) {
   return { service, store, root, calls, prompts, progress };
 }
 
+test('brand interviews merge verified fields, retain the conversation and isolate concurrent or invalid changes', async context => {
+  const { service, root, store } = await fixture(context);
+  const { brands } = service;
+  const conversation = [];
+  const first = { name: '云杉日记', intro: '轻户外品牌', audience: '周末徒步的上班族' };
+  const replies = [
+    { reply: '用户最在意什么？', changes: first },
+    { reply: '还有什么要补充的？', changes: { needs: '方便收纳', name: '', intro: null } },
+    { reply: '错误的字段', changes: { name: '错误', apiKey: 'invalid' } },
+    { changes: { name: '缺少回复' } },
+  ];
+  service.llm.cloneProvider = async () => async messages => {
+    conversation.push(JSON.parse(messages[1].content));
+    return replies.shift();
+  };
+  const initial = await brands.read(account.id);
+  const input = { revision: initial.revision, message: '云杉日记，轻户外品牌，面向周末徒步的上班族' };
+  const sending = brands.update(account, input);
+  await assert.rejects(brands.update(account, input), /正在更新/);
+  const firstTurn = await sending;
+  assert.deepEqual(firstTurn.fields, first);
+  await assert.rejects(brands.update(account, input), /重新载入/);
+  const second = await brands.update(account, { revision: 1, message: '方便收纳' });
+  assert.deepEqual(conversation[1].fields, first);
+  assert.equal(conversation[1].lastQuestion, '用户最在意什么？');
+  assert.equal(conversation[1].history.at(-2).content, input.message);
+  assert.deepEqual(second.fields, { ...first, needs: '方便收纳' });
+  assert.deepEqual(await new CloneStore(root).readBrand(account.id), second);
+  assert.deepEqual((await brands.read('account-b')).fields, {});
+  await assert.rejects(brands.update(account, { revision: 2, message: '一次失败' }), /无法识别/);
+  await assert.rejects(brands.update(account, { revision: 2, message: '另一次失败' }), /回复不完整/);
+  assert.deepEqual(await brands.read(account.id), second);
+  const edited = await brands.update(account, { revision: 2, changes: { intro: '', audience: '初次徒步的家长' } });
+  assert.deepEqual(edited.fields, { name: first.name, needs: '方便收纳', audience: '初次徒步的家长' });
+  const reset = await brands.update(account, { revision: 3, reset: true });
+  assert.deepEqual(reset.messages, []);
+  assert.deepEqual(reset.fields, {});
+  await store.removeAccount(account.id);
+  assert.deepEqual(await brands.read(account.id), initial);
+});
+
+test('a cancelled interview ignores late model output and releases the account lock', async context => {
+  const { service } = await fixture(context);
+  const started = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  service.llm.cloneProvider = async () => async (_messages, controller) => {
+    started.resolve(controller.signal);
+    return delayed.promise;
+  };
+  const job = service.brands.update(account, { revision: 0, message: '我的品牌是云杉' }, 12);
+  const signal = await started.promise;
+  service.brands.cancelForSender(13);
+  assert.equal(signal.aborted, false);
+  service.brands.cancelForSender(12);
+  assert.equal(signal.aborted, true);
+  delayed.resolve({ reply: '收到', changes: { name: '云杉' } });
+  await assert.rejects(job, /已停止/);
+  assert.equal((await service.brands.read(account.id)).revision, 0);
+  assert.equal(service.brands.jobs.size, 0);
+});
+
+test('one saved brand per run reaches text and image prompts, while retries and existing drafts use current facts', async context => {
+  const { service, calls, prompts, store } = await fixture(context);
+  const original = { name: '云杉日记', audience: '上班族', visual: '松石绿', avoid: '禁止夸张承诺' };
+  await store.saveBrand({ accountId: account.id, revision: 1, fields: original,
+    messages: [{ role: 'user', content: '私密访谈上下文' }] });
+  const complete = await service.llm.cloneProvider();
+  service.llm.cloneProvider = async () => async messages => {
+    await service.brands.update(account, { revision: 1, changes: { name: '新品牌', visual: '暖黄' } });
+    return complete(messages);
+  };
+  const draft = await service.start(account, note);
+  assert.equal(draft.brandRevision, 1);
+  assert.deepEqual(JSON.parse(prompts[0][1].content).brand,
+    { 品牌名: '云杉日记', 用户画像: '上班族', 视觉风格: '松石绿', 表达禁忌: '禁止夸张承诺' });
+  assert.ok(calls.every(call => call.prompt.includes('松石绿') && call.prompt.includes('云杉日记')));
+  assert.doesNotMatch(JSON.stringify({ draft, prompts, calls }), /私密访谈上下文/);
+  service.llm.cloneProvider = async () => complete;
+  const retry = await service.start(account, note, 'retry', { failedOnly: true });
+  assert.match(calls.at(-1).prompt, /暖黄/);
+  assert.equal(prompts.length, 1);
+  const rewrite = await service.start(account, note, 'regenerate', { field: 'copy' });
+  assert.equal(JSON.parse(prompts.at(-1)[1].content).brand.品牌名, '新品牌');
+  assert.equal(rewrite.brandRevision, 2);
+  assert.deepEqual(rewrite.slots, retry.slots);
+  assert.equal(calls.length, 6);
+  const { mergeGeneration, restoreDrafts } = await import('../../frontend/src/features/note-clone/drafts.js');
+  const manual = restoreDrafts([{ sourceId: note.id, title: '手动标题', dirty: { title: true } }])[0];
+  assert.equal(mergeGeneration(manual, rewrite).title, output.title);
+  await service.start({ ...account, id: 'account-b' }, note);
+  assert.equal(JSON.parse(prompts.at(-1)[1].content).brand, undefined);
+  assert.doesNotMatch(calls.at(-1).prompt, /松石绿|上班族|新品牌/);
+});
+
 test('five-image draft, retry only the third slot, resume, compare, regenerate, export and isolate assets', async context => {
   const { service, calls, prompts, progress, store, root } = await fixture(context);
   const partial = await service.start(account, note);

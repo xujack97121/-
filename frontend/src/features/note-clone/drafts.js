@@ -33,7 +33,7 @@ export function mergeGeneration(draft, state) {
   const next = { ...draft, textRevision: state.textRevision, dirty: { ...draft.dirty }, notice: '', detailRead: true,
     author: state.source?.author || draft.author, sourceTitle: state.source?.title || draft.sourceTitle, video: Boolean(state.source?.video || draft.video) };
   for (const field of ['title', 'body', 'tags']) {
-    if (state.textField ? state.textField !== field : draft.dirty[field]) continue;
+    if (state.textField !== 'copy' && (state.textField ? state.textField !== field : draft.dirty[field])) continue;
     next[field] = state.text[field];
     next.dirty[field] = false;
   }

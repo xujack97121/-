@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const { rewriteNote, imagePrompt } = require('../ai/note-rewrite.cjs');
+const { BrandProfiles } = require('../ai/brand-profile.cjs');
 const { downloadReference } = require('../ai/reference-images.cjs');
 
 const IMAGE_CONCURRENCY = 3;
@@ -17,6 +18,7 @@ function failure(error, stage) {
 class NoteCloneService {
   constructor({ store, llm, image, readDetail, onProgress, download = downloadReference }) {
     Object.assign(this, { store, llm, image, readDetail, onProgress, download });
+    this.brands = new BrandProfiles(store, llm);
     this.jobs = new Map();
     this.prepared = new WeakMap();
     this.availableImageSlots = IMAGE_CONCURRENCY;
@@ -60,7 +62,7 @@ class NoteCloneService {
         if (!saved?.text) throw new Error('请选择有失败图片的草稿');
         if (!saved.slots.some(slot => slot.error)) return saved;
       }
-      if (mode === 'regenerate' && (!saved?.text || !['title', 'body', 'tags', 'image'].includes(target.field))) throw new Error('请选择已生成的内容');
+      if (mode === 'regenerate' && (!saved?.text || !['title', 'body', 'tags', 'image', 'copy'].includes(target.field))) throw new Error('请选择已生成的内容');
       if (mode === 'regenerate' && target.field === 'image' && (!Number.isInteger(target.index) || !saved.slots[target.index])) throw new Error('图片序号无效');
       const state = job.state = { accountId, sourceId, slots: [], ...saved, active: true,
         runId: randomUUID(), stage: 'checking', writingStartedAt: null, notice: '', index: null, drawingIndices: [], settingsTab: '' };
@@ -98,6 +100,10 @@ class NoteCloneService {
   async generate(context, note, mode, target, job, publish) {
     const { state, controller } = job;
     const { signal } = controller;
+    // Pin one account's saved facts for the entire run, including parallel image requests.
+    const { fields, revision } = await this.brands.read(context.id);
+    job.brand = fields;
+    signal.throwIfAborted();
     const regen = mode === 'regenerate';
     const field = regen ? target.field : '';
     const textOnly = regen && field !== 'image';
@@ -132,9 +138,14 @@ class NoteCloneService {
     if (needsText) {
       await publish({ stage: 'writing', writingStartedAt: Date.now() });
       signal.throwIfAborted();
-      const text = await rewriteNote(complete, state.source, controller);
+      const text = await rewriteNote(complete, state.source, controller, job.brand);
       signal.throwIfAborted();
-      state.text = textOnly ? { ...state.text, [field]: text[field] } : text;
+      if (textOnly && field !== 'copy') {
+        state.text = { ...state.text, [field]: text[field] };
+      } else {
+        state.text = text;
+        state.brandRevision = Object.keys(fields).length ? revision : null;
+      }
       await publish({ textRevision: state.runId, textField: field });
     }
     if (textOnly) return;
@@ -187,7 +198,7 @@ class NoteCloneService {
         const reference = await this.download(state.source.images[index], signal);
         signal.throwIfAborted();
         if (blockingError) return;
-        const bytes = await edit(reference, imagePrompt(state.text, index), signal);
+        const bytes = await edit(reference, imagePrompt(state.text, index, job.brand), signal);
         signal.throwIfAborted();
         state.slots[index] = { assetId: await this.store.put(state, bytes) };
       } catch (error) {

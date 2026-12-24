@@ -3,7 +3,7 @@ import { IconAlertCircle, IconCircleCheck, IconKey, IconLoader2, IconRefresh, Ic
 import "./settings.css";
 import { AppUpdatesSettings } from "./AppUpdates.jsx";
 const formatNumber = (value) => new Intl.NumberFormat("zh-CN").format(Number(value));
-function aiSettingsConfigured(settings) {
+export function aiSettingsConfigured(settings) {
   return Boolean(settings?.baseUrl && settings?.model && (settings?.hasApiKey || settings?.apiKeyRequired === false));
 }
 

@@ -102,6 +102,7 @@ input[type="checkbox"] { accent-color: var(--coral-deep); cursor: pointer; }
 .tabs button.active { color: white; background: linear-gradient(143deg,#ff5b68,#e52d56); font-weight: 600; box-shadow: 0 5px 18px #f731511f, inset 0 1px #ffffff36; }
 .tabs button:disabled { opacity: .4; cursor: not-allowed; }
 .workspace { grid-column: 2; grid-row: 2; min-height: 0; min-width: 0; display: grid; grid-template-columns: minmax(290px, 32fr) minmax(0, 68fr); gap: var(--gutter); padding: var(--gutter) var(--gutter) 0; }
+.workspace.brand-open { grid-template-columns: minmax(0, 1fr); }
 .browser-pane, .workbench, .creator-page-pane { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 18px; background: white; box-shadow: var(--surface-shadow); }
 .browser-pane { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 49px minmax(0, 1fr); padding-bottom: 8px; }
 .browser-toolbar, .browser-label, .browser-actions, .address-field { display: flex; align-items: center; min-width: 0; }

@@ -108,9 +108,13 @@ async function run() {
     window.setSize(width, 860);
     await waitFor(`innerWidth === ${width}`, '宽度');
     await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
-    for (const label of ['笔记采集', '笔记评论', '找达人', '自动化', 'AI 草稿']) {
+    for (const label of ['笔记采集', '笔记评论', '找达人', '自动化', 'AI 草稿', '品牌档案']) {
       await evaluate(`Array.from(document.querySelectorAll('.tabs button')).find(button => button.textContent === '${label}').click()`);
       await waitFor(`document.querySelector('.tabs .active')?.textContent === '${label}'`, label);
+      if (label === '品牌档案') {
+        await waitFor(`document.querySelectorAll('.brand-node').length === 9`, '品牌图谱');
+        await measure('品牌图谱', '.brand-graph, .brand-node, .brand-body, .brand-interview, .brand-page');
+      }
       await measure(`${label} ${width}`, base);
       if (label === '笔记采集') {
         await snapshot(`gallery-${width}`);
@@ -143,7 +147,7 @@ async function run() {
   await waitFor(`!!document.querySelector('.analysis-view .analytics-page')`, '分析');
   await measure('分析', '.analytics-page, .analysis-view .workspace');
   await snapshot('analysis');
-  console.log('PASS: reduced motion, gallery, menus, settings, dashboard and all five modules at 1440/980/390');
+  console.log('PASS: reduced motion, gallery, menus, settings, dashboard and all six modules at 1440/980/390');
 }
 
 run().then(() => app.exit(0), error => { console.error(error); app.exit(1); });
