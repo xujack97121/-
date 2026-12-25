@@ -88,4 +88,4 @@ function parseCsv(text) {
   return lines.slice(1).map((line) => Object.fromEntries(headers.map((header, index) => [header, parseLine(line)[index] ?? ""])));
 }
 
-export { PROFILE_URL, EXPLORE_URL, callDesktop, resolveEventAccountId, noteIdFromUrl, mergeQueue, downloadCsv, parseCsv };
+export { PROFILE_URL, EXPLORE_URL, callDesktop, resolveEventAccountId, noteIdFromUrl, asQueueTask, mergeQueue, downloadCsv, parseCsv };

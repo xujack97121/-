@@ -1,5 +1,5 @@
 import { useCollectorWorkspaces } from './useCollectorWorkspaces.js';
-import { callDesktop, mergeQueue, resolveEventAccountId, downloadCsv } from './workbench-utils.js';
+import { asQueueTask, callDesktop, mergeQueue, resolveEventAccountId, downloadCsv } from './workbench-utils.js';
 import { AutomationPanel } from '../features/operations/AutomationPanel.jsx';
 import { SearchPanel, AuthorPanel } from '../features/notes/CollectionPanels.jsx';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -619,6 +619,7 @@ export function App() {
         setRuntimeStatuses((previous) => ({
           ...previous,
           [accountId]: {
+            kind: String(status.kind || ""),
             phase: String(status.phase || ""),
             message: String(status.message || ""),
             runId: String(status.runId || ""),
@@ -864,18 +865,38 @@ export function App() {
     }
   };
   const queueComments = (notes) => {
-    setCommentTasks((previous) => mergeQueue(previous, notes));
+    const valid = notes.filter((note) => commentNoteLink(note.link, platform));
+    if (!valid.length) {
+      panelNotify("所选笔记缺少有效的小红书笔记链接。", "error");
+      return;
+    }
+    setCommentTasks((previous) => mergeQueue(previous, valid));
+    setWorkspaceSection("commentsPanel", { selectedNoteId: "", scope: "all" });
     setActiveTab("comments");
-    panelNotify(`已把 ${notes.length} 条笔记加入笔记评论。`, "success");
+    const skipped = notes.length - valid.length;
+    panelNotify(`已把 ${valid.length} 条笔记加入笔记评论。` + (skipped ? `已跳过 ${skipped} 条无效链接。` : ""), "success");
   };
   const collectNoteComments = async (note) => {
     const accountId = activeAccountId;
-    if (commentStartLocks.current.has(accountId)) return;
+    if (commentStartLocks.current.has(accountId)) {
+      panelNotify("正在打开评论区，请稍候。");
+      return;
+    }
     const link = commentNoteLink(note.link, platform);
     if (!link) { panelNotify(platform === "douyin" ? "请输入完整抖音视频链接：https://www.douyin.com/video/视频ID；短链接请先在浏览器打开后复制完整地址。" : "请输入完整的小红书笔记链接。", "error"); return; }
     const id = commentNoteId({ ...note, link });
-    if (activeCommentNoteId === id) { setActiveTab("comments"); return; }
-    const task = { ...asQueueTask({ ...note, id, link, platform, title: note.title || (platform === "douyin" ? `视频 ${id}` : "未命名笔记") }), status: data.realMode ? "正在打开" : "等待桌面版", runId: "" };
+    if (activeCommentNoteId === id) {
+      setActiveTab("comments");
+      setWorkspaceSection("commentsPanel", { scope: "all", selectedNoteId: id });
+      panelNotify("该评论区正在采集，已打开当前进度。");
+      return;
+    }
+    const title = note.title || (platform === "douyin" ? `视频 ${id}` : "未命名笔记");
+    const task = {
+      ...asQueueTask({ ...note, id, link, platform, title }),
+      status: data.realMode ? "正在打开" : "等待桌面版",
+      runId: "",
+    };
     commentStartLocks.current.add(accountId);
     setCommentStartingByAccount((previous) => ({ ...previous, [accountId]: id }));
     updateWorkspace(accountId, (current) => ({
@@ -891,7 +912,8 @@ export function App() {
         const result = await callDesktop("startTask", accountId, { kind: "comments", url: link, target: 1000 });
         // Status events may finish a short run before the navigation promise resolves.
         setWorkspaceList("commentTasks", (previous) => previous.map((item) => commentNoteId(item) === id && item.status === "正在打开"
-          ? { ...item, status: "采集中", runId: result.runId || item.runId } : item), accountId);
+          ? { ...item, status: result.active === false ? "已停止" : "采集中", runId: result.runId || item.runId } : item), accountId);
+        if (result.active === false) return;
       } else if (data.extensionMode) {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tab?.id) throw new Error("没有可用的小红书标签页");
@@ -905,7 +927,8 @@ export function App() {
       notifyForAccount(accountId, platform === "douyin" ? "已开始监听该视频，请在左侧打开评论区。" : "已启动该笔记的评论采集，结果将自动归入对应卡片。", "success");
     } catch (error) {
       updateTask({ status: "启动失败" });
-      notifyForAccount(accountId, `评论采集启动失败：${error.message}`, "error");
+      const message = error.message.replace(/^Error invoking remote method 'browser:start-task': (?:Error: )?/, "");
+      notifyForAccount(accountId, `评论采集启动失败：${message}`, "error");
     } finally {
       commentStartLocks.current.delete(accountId);
       setCommentStartingByAccount((previous) => ({ ...previous, [accountId]: "" }));

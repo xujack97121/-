@@ -97,4 +97,14 @@ await deliver("https://www.xiaohongshu.com/api/sns/web/v2/comment/page?note_id=n
 assert.equal(state.collectorComments[0].likes, 15000, "Missing measurements preserve earlier metrics");
 assert.equal(state.collectorComments[0].replyCount, 8);
 
+await deliver("https://www.xiaohongshu.com/api/sns/web/v2/comment/page?note_id=note-002", {
+  data: { comments: [{
+    id: "root", content: "问题", user_info: { nickname: "读者", user_id: "123456789012" },
+    sub_comments: [{ id: "reply", content: "回答", userInfo: { nickName: "作者", userId: "987654321098" } }],
+  }] },
+});
+assert.deepEqual(state.collectorComments.slice(1).map(row => [row.noteId, row.nickname, row.authorId]), [
+  ["note-002", "读者", "1234••••012"], ["note-002", "作者", "9876••••098"],
+]);
+
 console.log("service worker normalization: passed");

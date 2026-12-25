@@ -50,6 +50,14 @@ function NoteContextMenu({ menu, rows, selected, onClose, onSelectAll, onClearSe
   );
 }
 
+function SelectedCommentsButton({ checked, onCollectComments, onQueueComments, starting }) {
+  const single = checked.length === 1;
+  return <button className="button quiet" type="button" disabled={Boolean(starting)}
+    onClick={() => single ? onCollectComments(checked[0]) : onQueueComments(checked)}>
+    <IconMessageCircle size={15} aria-hidden="true" />{single ? "采集评论" : "加入笔记评论"}
+  </button>;
+}
+
 function NoteResults({ rows, selected, setSelected, onQueueComments, onQueueOperations, ...cardActions }) {
   const [menu, setMenu] = useState(null);
   const toggleAll = (checked) => setSelected(checked ? new Set(rows.map((row) => row.id)) : new Set());
@@ -185,7 +193,7 @@ export function SearchPanel({ accountId, accountName, visible, capture, data, st
         <strong className="result-count">{data.desktopMode && !state.round && searchNotes.length > 0 && '历史 · '}{filtered.length === searchNotes.length ? `${filtered.length} 条笔记` : `已筛选 ${filtered.length} 条`}</strong>
         {checked.length > 0 && <>
           <span className="selection-count">已选 {checked.length}</span>
-          <button className="button quiet" type="button" onClick={() => onQueueComments(checked)}><IconMessageCircle size={15} aria-hidden="true" />采集评论</button>
+          <SelectedCommentsButton checked={checked} onCollectComments={onCollectComments} onQueueComments={onQueueComments} starting={commentStarting} />
           <button className="button quiet" type="button" onClick={() => onQueueOperations(checked)}><IconPlus size={15} aria-hidden="true" />加入自动化</button>
         </>}
         <span className="spacer" />
@@ -213,6 +221,7 @@ export function AuthorPanel({ accountId, accountName, data, state, setState, set
   const setTasks = (value) => setState((current) => ({ ...current, tasks: typeof value === "function" ? value(current.tasks ?? []) : value }));
   const authorNotes = data.notes.filter((note) => note.source === "作者");
   const selected = useMemo(() => new Set(state.selectedIds ?? []), [state.selectedIds]);
+  const checked = authorNotes.filter(note => selected.has(note.id));
   const setSelected = (value) => setState((current) => {
     const previous = new Set(current.selectedIds ?? []);
     const next = typeof value === "function" ? value(previous) : value;
@@ -262,9 +271,9 @@ export function AuthorPanel({ accountId, accountName, data, state, setState, set
         </fieldset>
       </div>
       <div className="action-row"><NoteSelectAll rows={authorNotes} selected={selected} setSelected={setSelected} /><strong>作者笔记 {authorNotes.length} 条</strong>
-        {authorNotes.some(note => selected.has(note.id)) && <>
-          <button className="button quiet" onClick={() => onQueueComments(authorNotes.filter(note => selected.has(note.id)))}>采集评论</button>
-          <button className="button quiet" onClick={() => onQueueOperations(authorNotes.filter(note => selected.has(note.id)))}>加入自动化</button>
+        {checked.length > 0 && <>
+          <SelectedCommentsButton checked={checked} onCollectComments={onCollectComments} onQueueComments={onQueueComments} starting={commentStarting} />
+          <button className="button quiet" onClick={() => onQueueOperations(checked)}>加入自动化</button>
         </>}
         <span className="spacer" /><ExportNotes rows={authorNotes} selected={selected} name={`${accountName}-作者笔记`} /></div>
       <NoteResults key={accountId} accountId={accountId} rows={authorNotes} selected={selected} setSelected={setSelected} onOpenLink={openNote} onQueueComments={onQueueComments} onQueueOperations={onQueueOperations} onCollectComments={onCollectComments} commentStarting={commentStarting} activeCommentNoteId={activeCommentNoteId} commentCollectionIndex={commentCollectionIndex} onViewComments={onViewComments} onClone={onClone} />

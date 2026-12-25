@@ -1,3 +1,5 @@
+const { XHS_PAGE_TOOLS } = require("../platform/xhs-search.cjs");
+
 const COMMENT_DOM_CAPTURE_SCRIPT = String.raw`(() => {
   const visible = (element) => {
     if (!element) return false;
@@ -124,14 +126,15 @@ const COMMENT_DOM_CAPTURE_SCRIPT = String.raw`(() => {
   }).filter((row) => row.nickname && row.content);
 })()`;
 
-const COMMENT_REPLY_EXPAND_SCRIPT = String.raw`(() => {
-  const visible = (element) => {
-    if (!element) return false;
-    const rect = element.getBoundingClientRect();
-    const style = getComputedStyle(element);
-    return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-  };
-  const matches = Array.from(document.querySelectorAll('button,[role="button"],span,div'))
+const COMMENT_SCROLL_SCRIPT = String.raw`(() => {
+  const { first, visible, blocked } = ${XHS_PAGE_TOOLS};
+  const reason = blocked('在左侧网页');
+  if (reason) return { blocked: reason };
+
+  const note = first(document, '#noteContainer, .note-detail-mask');
+  const panel = first(note || document, '.comments-container, .comment-list, [class*="commentList"]') || note;
+  if (!panel) return { atBottom: true };
+  const matches = Array.from(panel.querySelectorAll('button,[role="button"],span,div'))
     .filter((element) => visible(element)
       && /^展开\s*\d+\s*条回复$/.test((element.textContent || '').trim())
       && !element.dataset.collectorExpanded
@@ -140,7 +143,19 @@ const COMMENT_REPLY_EXPAND_SCRIPT = String.raw`(() => {
     element.dataset.collectorExpanded = 'true';
     element.click();
   }
-  return matches.slice(0, 6).length;
+  // A note can be open above a much longer feed. Follow the comment's ancestors only.
+  const item = first(panel, '.comment-item, [class*="commentItem"]');
+  let scroller = item?.parentElement || panel;
+  while (scroller && scroller !== document.scrollingElement) {
+    const style = getComputedStyle(scroller);
+    if (scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(style.overflowY)) break;
+    if (style.position === 'fixed') return { atBottom: true, expanded: matches.length > 0 };
+    scroller = scroller.parentElement;
+  }
+  if (!scroller) return { atBottom: true, expanded: matches.length > 0 };
+  const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 8;
+  if (!atBottom) scroller.scrollBy({ top: Math.max(1, scroller.clientHeight * 0.82), behavior: 'smooth' });
+  return { atBottom, expanded: matches.length > 0 };
 })()`;
 
-module.exports = { COMMENT_DOM_CAPTURE_SCRIPT, COMMENT_REPLY_EXPAND_SCRIPT };
+module.exports = { COMMENT_DOM_CAPTURE_SCRIPT, COMMENT_SCROLL_SCRIPT };

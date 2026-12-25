@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-const { COMMENT_DOM_CAPTURE_SCRIPT, COMMENT_REPLY_EXPAND_SCRIPT } = require("./comment-dom-capture.cjs");
+const { COMMENT_DOM_CAPTURE_SCRIPT, COMMENT_SCROLL_SCRIPT } = require("./comment-dom-capture.cjs");
 const {
   discardPendingResponsesForRun,
   isActiveCaptureRun,
@@ -123,7 +123,6 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
         stopAutoScroll(context, "已离开目标页面，采集已停止");
         return;
       }
-      let expandedReplies = 0;
       if (state.purpose === "direct-message") {
         await harvestVisibleComments(context, runId);
         if (!isActiveCaptureRun(context.capture, runId)) return;
@@ -133,10 +132,7 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
         if (state.stalls >= 6) stopAutoScroll(context, "主评论区暂未加载更多内容，已保留当前结果");
         return;
       }
-      if (state.kind === "comments") {
-        expandedReplies = await context.view.webContents.executeJavaScript(COMMENT_REPLY_EXPAND_SCRIPT);
-      }
-      const result = await context.view.webContents.executeJavaScript(`(() => {
+      const result = await context.view.webContents.executeJavaScript(state.kind === "comments" ? COMMENT_SCROLL_SCRIPT : `(() => {
         const blocked = ${state.kind === "notes" ? XHS_PAGE_TOOLS : "null"}?.blocked("在左侧网页");
         if (blocked) return { blocked };
         const candidates = [document.scrollingElement, ...document.querySelectorAll('*')]
@@ -149,10 +145,13 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
         const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
         return { moved: scroller.scrollTop > before, atBottom: scroller.scrollTop >= max - 8, before, max };
       })()`);
-      if (state.active && state.runId === runId && state.kind === "comments") await harvestVisibleComments(context, runId);
-      if (!state.active || state.runId !== runId) return;
+      if (!isActiveCaptureRun(context.capture, runId)) return;
       if (result?.blocked) { stopAutoScroll(context, result.blocked, "error"); return; }
-      state.stalls = !expandedReplies && result?.atBottom && !result?.moved ? state.stalls + 1 : 0;
+      if (state.kind === "comments") {
+        await harvestVisibleComments(context, runId);
+        if (!isActiveCaptureRun(context.capture, runId)) return;
+      }
+      state.stalls = !result?.expanded && result?.atBottom && !result?.moved ? state.stalls + 1 : 0;
       if (state.stalls >= 6) stopAutoScroll(context, `页面已到底，共采集 ${captureCount(context)} 条`);
     } catch (error) {
       if (state.active && state.runId === runId) sendStatus(context, "warning", `页面滚动暂时不可用：${error.message}`);

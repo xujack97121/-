@@ -118,14 +118,15 @@ try {
   assert.equal(await page.locator(".comment-card-count strong").textContent(), "3", "Comment ID deduplication keeps separate identical-text comments");
   assert.equal(await page.locator(".comment-card-open h3").textContent(), "公开视频评论样例");
   await page.evaluate(() => qa.pauseAutoScroll());
-  await page.getByRole("status").filter({ hasText: "已暂停自动翻页" }).waitFor();
+  const captureStatus = page.locator(".comment-controls").getByRole("status");
+  await captureStatus.filter({ hasText: "已暂停自动翻页" }).waitFor();
   await page.locator(".comment-card-open").click();
   await page.getByRole("complementary", { name: "视频评论统计分析" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "停止采集", exact: true }).isEnabled(), true);
   assert.equal(await page.locator(".comment-metrics dd").first().textContent(), "3");
   assert.equal(await page.getByRole("button", { name: "分析评论", exact: true }).isEnabled(), false);
   await page.getByRole("button", { name: "停止采集", exact: true }).click();
-  await page.getByRole("status").filter({ hasText: "请在左侧完成抖音安全验证" }).waitFor();
+  await captureStatus.filter({ hasText: "请在左侧完成抖音安全验证" }).waitFor();
   page.once("dialog", async (dialog) => {
     assert.match(dialog.message(), /本视频/);
     await dialog.accept();

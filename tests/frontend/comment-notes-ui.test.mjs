@@ -23,6 +23,10 @@ const clickTab = async (page, name) => {
   await page.getByRole('navigation', { name: '采集模块' }).getByRole('button', { name: collection ? '笔记采集' : name, exact: true }).click();
   if (name === '作者笔记') await page.getByRole('navigation', { name: '采集来源' }).getByRole('button', { name }).click();
 };
+const clickCardAction = async (button) => {
+  await button.locator('xpath=ancestor::article').hover();
+  await button.click();
+};
 const noOverflow = async (page) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
 try {
@@ -67,7 +71,7 @@ try {
   await noOverflow(demo);
   await demo.getByRole("button", { name: "关闭评论分析" }).click();
   await clickTab(demo, "搜索笔记");
-  await gallery.getByRole("button", { name: /^查看评论：/ }).first().click();
+  await clickCardAction(gallery.getByRole("button", { name: /^查看评论：/ }).first());
   assert.equal(await demo.locator(".comment-note-card").count(), 2, "Viewing existing comments must not create another task");
   assert.equal(await demo.locator(".comment-metrics dd").first().textContent(), "3");
   await demo.getByRole("button", { name: "关闭评论分析" }).click();
@@ -99,7 +103,7 @@ try {
   assert.equal(await demo.locator(".comment-note-card").count(), 0, "Deleted cards must not return after reload");
   await clickTab(demo, "搜索笔记");
   assert.equal(await gallery.getByRole("button", { name: /^采集评论：/ }).count(), 6);
-  await gallery.getByRole("button", { name: /^采集评论：/ }).first().click();
+  await clickCardAction(gallery.getByRole("button", { name: /^采集评论：/ }).first());
   assert.equal(await demo.locator(".comment-note-card").count(), 1);
   demo.once("dialog", (dialog) => dialog.accept());
   await demo.getByRole("button", { name: "清空全部卡片", exact: true }).click();
@@ -180,11 +184,13 @@ try {
     };
   });
   const page = await setupPage(context);
-  await page.locator(".note-gallery").first().getByRole("button", { name: "采集评论：测试笔记甲：逐行采集" }).click();
+  await clickCardAction(page.locator(".note-gallery").first().getByRole("button", { name: "采集评论：测试笔记甲：逐行采集" }));
   assert.equal(await page.locator(".comment-note-card").count(), 1);
   assert.equal(await page.evaluate(() => qa.calls.filter((call) => call.method === "startTask").length), 1);
   assert.equal(await page.evaluate(() => qa.calls[0].task.url), "https://www.xiaohongshu.com/explore/test-note-a?xsec_token=test-token");
   assert.equal(await page.locator(".comment-add-form button").isDisabled(), true);
+  assert.equal(await page.locator(".comment-add-form button").textContent(), "正在打开");
+  assert.equal(await page.locator(".comment-capture-status").textContent(), "测试采集状态");
   await page.evaluate(() => qa.resolve("qa-account-a"));
   await page.locator(".comment-add-form button").waitFor({ state: "visible" });
   await page.evaluate(() => qa.capture("qa-account-a", [
@@ -222,12 +228,12 @@ try {
   assert.equal(await collectedAction.textContent(), "已采集");
   assert.match(await collectedAction.getAttribute("title"), /已采集 2 条评论/);
   const startsBeforeView = await page.evaluate(() => qa.calls.filter((call) => call.method === "startTask").length);
-  await collectedAction.click();
+  await clickCardAction(collectedAction);
   assert.equal(await page.locator(".comment-metrics dd").first().textContent(), "2");
   assert.equal(await page.evaluate(() => qa.calls.filter((call) => call.method === "startTask").length), startsBeforeView);
   await page.getByRole("button", { name: "关闭评论分析" }).click();
   await clickTab(page, "作者笔记");
-  await page.getByRole("button", { name: "采集评论：测试笔记乙：独立统计" }).click();
+  await clickCardAction(page.getByRole("button", { name: "采集评论：测试笔记乙：独立统计" }));
   await page.evaluate(() => qa.fail("qa-account-a"));
   await page.getByText("启动失败", { exact: true }).waitFor();
   assert.match(await page.locator(".toast").textContent(), /测试网络失败/);
@@ -287,6 +293,24 @@ try {
   assert.equal(await page.locator(".comment-note-card").count(), 0);
   await page.locator(".account-chip").filter({ hasText: "测试账号 A" }).click();
   assert.equal(await page.locator(".comment-note-card").count(), 1);
+  await clickTab(page, "搜索笔记");
+  const selection = page.locator(".panel-route:not([hidden]) .action-row");
+  await selection.getByRole("checkbox", { name: "全选" }).check();
+  await selection.getByRole("button", { name: "加入笔记评论" }).click();
+  assert.equal(await page.locator(".comment-note-card").count(), 2);
+  assert.equal(await page.getByRole("button", { name: "停止评论采集" }).count(), 0);
+  await clickTab(page, "作者笔记");
+  await selection.getByRole("checkbox", { name: "全选" }).check();
+  await selection.getByRole("button", { name: "采集评论", exact: true }).click();
+  assert.equal(await page.evaluate(() => qa.calls.at(-1).task.url), "https://www.xiaohongshu.com/explore/test-note-b?xsec_token=test-token");
+  await page.evaluate(() => qa.resolve("qa-account-a"));
+  await page.getByRole("button", { name: "停止评论采集" }).click();
+  const link = "https://www.xiaohongshu.com/discovery/item/test-note-c?xsec_token=manual";
+  await page.getByLabel("评论采集笔记链接").fill(link);
+  await page.locator(".comment-add-form").getByRole("button", { name: "采集评论" }).click();
+  assert.equal(await page.evaluate(() => qa.calls.at(-1).task.url), link);
+  await page.evaluate(() => qa.resolve("qa-account-a"));
+  await page.getByRole("button", { name: "停止评论采集" }).click();
   assert.deepEqual(errors, [], "No browser runtime errors");
   await context.close();
   console.log(`Comment UI and mocked desktop flow passed. Screenshots: ${output}`);

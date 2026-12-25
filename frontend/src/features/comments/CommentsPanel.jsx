@@ -87,6 +87,11 @@ export function CommentsPanel({ accountId, accountName, data, state, setState, t
   const scope = state.scope || "all";
   const openerRef = useRef(null);
   const listRef = useRef(null);
+  useEffect(() => {
+    if (starting && listRef.current) listRef.current.scrollTop = 0;
+  }, [starting]);
+  const showStatus = isDouyin || (runtimeStatus?.kind === "comments" && runtimeStatus.runId
+    && tasks.some((task) => task.runId === runtimeStatus.runId));
   const groups = useMemo(() => groupCommentNotes(data.notes, data.comments, tasks, data.platform), [data.notes, data.comments, tasks, data.platform]);
   const selected = groups.find((group) => group.id === state.selectedNoteId);
   const rows = useMemo(() => filterNoteComments(data.comments, state), [data.comments, state]);
@@ -119,9 +124,9 @@ export function CommentsPanel({ accountId, accountName, data, state, setState, t
       <form className="comment-add-form" onSubmit={(event) => { event.preventDefault(); onStart({ link: state.url, title: isDouyin ? "" : "手动添加的笔记", platform: data.platform }); }}>
         <label htmlFor="comment-note-link">评论采集</label>
         <input id="comment-note-link" aria-label={`评论采集${entity}链接`} value={state.url || ""} placeholder={isDouyin ? "https://www.douyin.com/video/视频ID" : "小红书笔记链接"} onChange={(event) => setState({ url: event.target.value })} />
-        <button className="button primary" type="submit" disabled={Boolean(starting) || deleting}><IconPlus size={15} />采集评论</button>
+        <button className="button primary" type="submit" disabled={Boolean(starting) || deleting}><IconPlus size={15} />{starting ? "正在打开" : "采集评论"}</button>
       </form>
-      {isDouyin && runtimeStatus?.message && <p className={`comment-capture-status ${runtimeStatus.phase === "stopped" || runtimeStatus.phase === "error" ? "is-paused" : ""}`} role="status">{runtimeStatus.message}</p>}
+      {showStatus && runtimeStatus?.message && <p className={`comment-capture-status ${runtimeStatus.phase === "stopped" || runtimeStatus.phase === "error" ? "is-paused" : ""}`} role="status">{runtimeStatus.message}</p>}
       <details className="comment-filter-controls">
         <summary><IconFilter size={14} />条件筛选{(state.region || state.contains || state.timeRange !== "all" || state.unique) ? " · 已启用" : ""}</summary>
         <div className="comment-filters">

@@ -130,7 +130,7 @@ function noteFromNode(node, sourceUrl) {
 function commentFromNode(node, sourceUrl) {
   if (!sourceUrl.includes("comment")) return null;
   const content = asText(node.content || node.text).trim();
-  const user = node.user || node.author;
+  const user = node.user_info || node.userInfo || node.user || node.author;
   const id = asText(node.id || node.comment_id || node.commentId);
   if (!id || !content || !user || typeof user !== "object") return null;
   const noteId = asText(node.note_id || node.noteId || new URL(sourceUrl).searchParams.get("note_id"));
@@ -140,7 +140,7 @@ function commentFromNode(node, sourceUrl) {
     time: formatTime(node.create_time || node.createTime || node.time),
     likes: commentMetric(node.like_count ?? node.likeCount ?? node.liked_count ?? node.likedCount),
     replyCount: commentMetric(node.sub_comment_count ?? node.subCommentCount ?? node.reply_count ?? node.replyCount),
-    nickname: asText(user.nickname || user.nick_name || user.name || "未知用户"),
+    nickname: asText(user.nickname || user.nick_name || user.nickName || user.name || "未知用户"),
     content,
     authorId: maskPublicId(user.user_id || user.userId || user.id || user.red_id),
     region: asText(node.ip_location || node.ipLocation || node.region).replace(/^IP属地[:：]?\s*/, ""),

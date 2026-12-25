@@ -25,6 +25,7 @@ function results(keyword, start, count) {
     const number = keyword === '社交' || index === 2 ? index : index + 100;
     return {
       id: '65a2' + String(number).padStart(20, '0'),
+      xsec_token: 'fixture-token',
       note_card: { display_title: index === 2 && keyword === '家具' ? '客厅里的小沙发' : keyword + index,
         cover: { url: `https://fixture.xhscdn.com/${keyword === '社交' ? 32 : 48}.png` },
         user: { nickname: '测试作者' }, interact_info: { liked_count: index } },
@@ -56,12 +57,34 @@ async function run() {
   await waitFor(() => evaluate(`${gallery}?.querySelector('.note-preview-title')?.textContent === '升级前的笔记100'`), '历史记录最近新增的在前');
   assert.equal((await titles()).length, legacy.notes.length, '采集数量不截断旧版历史记录');
   const covers = new Map([32, 48].map(size => [`/${size}.png`, fs.readFileSync(path.join(__dirname, `../../frontend/public/assets/app-icon-${size}.png`))]));
+  let commentRequests = 0;
   account.session.protocol.handle('https', request => {
     const url = new URL(request.url);
     if (url.hostname === 'fixture.xhscdn.com') return new Response(covers.get(url.pathname), { headers: { 'Content-Type': 'image/png' } });
     if (url.pathname === '/api/sns/web/v1/search/notes') {
       const params = url.searchParams;
       return Response.json({ data: { items: results(params.get('keyword'), Number(params.get('start')), Number(params.get('count'))) } });
+    }
+    if (url.pathname.startsWith('/explore/')) {
+      const noteId = url.pathname.split('/').pop();
+      const html = `<main style="height:6000px">推荐页</main>
+        <div id="noteContainer" style="position:fixed;top:10px">
+          <div class="comments-container" style="overflow-y:auto;height:180px;width:320px">
+            <div style="height:900px">评论列表</div>
+          </div>
+        </div>
+        <script>fetch('/api/sns/web/v2/comment/page?note_id=${noteId}')</script>`;
+      return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    }
+    if (url.pathname === '/api/sns/web/v2/comment/page') {
+      commentRequests++;
+      return Response.json({ data: { comments: [{
+        id: 'root', content: '这款沙发多宽？', user_info: { nickname: '顾客', user_id: '123456789012' },
+        like_count: commentRequests, sub_comment_count: 1,
+        sub_comments: [{ id: 'reply', content: '一米六', userInfo: { nickName: '店主', userId: '987654321098' } }],
+      }, {
+        id: 'unrelated', note_id: '65a200000000000000000000', content: '其他笔记评论', user: { nickname: '其他用户' },
+      }] } });
     }
     return new Response('<main style="height:5000px">离线搜索页</main>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
   });
@@ -164,6 +187,32 @@ async function run() {
   await switchScope('all');
   assert.equal((await titles()).length, total - 3, '清空本轮不清空其他记录');
   console.log('PASS: isolated Electron search rounds, live gallery, overlap, filters, history, reload and partial stop');
+
+  const note = results('家具', 2, 1)[0];
+  await click('[aria-label="采集评论：客厅里的小沙发"]');
+  const stop = '[aria-label="停止评论采集"]';
+  await waitFor(() => evaluate(`document.querySelector('.panel-route:not([hidden]) .comment-card-count strong')?.textContent === '2'`), '从笔记卡片开始采集主评论和回复');
+  assert.equal(new URL(account.getURL()).pathname, '/explore/' + note.id);
+  assert.equal(new URL(account.getURL()).searchParams.get('xsec_token'), note.xsec_token);
+  await waitFor(() => evaluate(`${storage}?.comments.length === 2`), '评论按笔记保存');
+  const comments = await evaluate(`${storage}.comments`);
+  assert.deepEqual(comments.map(row => [row.noteId, row.nickname, row.authorId, row.content]), [
+    [note.id, '顾客', '1234••••012', '这款沙发多宽？'],
+    [note.id, '店主', '9876••••098', '一米六'],
+  ]);
+  await waitFor(() => account.executeJavaScript(`document.querySelector('.comments-container').scrollTop > 0`), '滚动评论区');
+  assert.equal(await account.executeJavaScript('scrollY'), 0, '不滚动底下的推荐页');
+  await click(stop);
+  await waitFor(() => evaluate(`!document.querySelector('${stop}')`), '停止评论采集');
+  await click('.comment-card-actions button:last-child');
+  await waitFor(() => evaluate(`${storage}.comments[0].likes === 2`), '重新采集刷新评论点赞数');
+  await account.executeJavaScript(`document.body.insertAdjacentHTML('afterbegin', '<div class="login-modal">请登录</div>')`);
+  await waitFor(() => evaluate(`document.querySelector('.comment-capture-status')?.textContent.includes('完成登录')`), '遇到登录提示停止并说明原因');
+  await waitFor(() => evaluate(`${storage}.commentTasks[0].status === '采集失败'`), '登录受限后正确保存状态');
+  assert.equal(await evaluate(`document.querySelector('${stop}')`), null);
+  assert.equal(await evaluate(`${storage}.comments.length`), 2, '重复采集保留已有评论并去重');
+  assert.equal(await evaluate(`${storage}.commentTasks.length`), 1, '同一篇笔记复用卡片');
+  console.log('PASS: Electron note card to comment capture, replies, stop, retry, deduplication and storage');
 }
 
 require('../../backend/main.cjs');
