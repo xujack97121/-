@@ -166,6 +166,42 @@ test('five-image draft, retry only the third slot, resume, compare, regenerate, 
   assert.equal(await store.read(account.id, note.id), null);
 });
 
+test('a busy draft file retries the same snapshot without regenerating text or images', async context => {
+  const { service, store, prompts, calls } = await fixture(context);
+  const rename = fs.rename;
+  const attempts = [];
+  context.mock.method(fs, 'rename', async (temp, file) => {
+    const snapshot = JSON.parse(await fs.readFile(temp, 'utf8'));
+    if (snapshot.stage === 'partial') {
+      attempts.push(temp);
+      const code = ['EPERM', 'EBUSY', 'EACCES'][attempts.length - 1];
+      if (code) throw Object.assign(new Error('file in use'), { code });
+    }
+    return rename(temp, file);
+  });
+  const result = await service.start(account, note);
+  assert.equal(result.stage, 'partial');
+  assert.deepEqual(attempts, Array(4).fill(attempts[0]));
+  assert.equal(prompts.length, 1);
+  assert.equal(calls.length, source.images.length);
+  const saved = await store.read(account.id, note.id);
+  assert.equal(saved.stage, 'partial');
+  assert.deepEqual(saved.slots, result.slots);
+});
+
+test('a failed draft replacement preserves the previous revision and cleans up the temporary file', async context => {
+  const { store } = await fixture(context);
+  const draft = { accountId: account.id, sourceId: note.id, revision: 1 };
+  await store.save(draft);
+  const rename = context.mock.method(fs, 'rename', async () => {
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(store.save({ ...draft, revision: 2 }), { code: 'ENOSPC' });
+  assert.equal(rename.mock.callCount(), 1);
+  assert.deepEqual(await store.read(account.id, note.id), draft);
+  assert.deepEqual(await fs.readdir(store.directory(account.id, note.id)), ['state.json']);
+});
+
 test('three images run concurrently, refill out of order, and save by source index', { timeout: 5000 }, async context => {
   const { service, store, progress } = await fixture(context);
   const started = source.images.map(() => Promise.withResolvers());

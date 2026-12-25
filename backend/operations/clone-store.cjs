@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const { validateImage } = require('../ai/reference-images.cjs');
 const { updateBrandFields } = require('../ai/brand-fields.mjs');
 
@@ -88,13 +89,26 @@ class CloneStore {
   }
 }
 
+// On Windows a preview reader can briefly lock the destination. Retry only the atomic rename.
+async function replaceSnapshot(temp, file) {
+  for (const wait of [20, 40, 80, 160]) {
+    try {
+      return await fs.rename(temp, file);
+    } catch (error) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+      await delay(wait);
+    }
+  }
+  await fs.rename(temp, file);
+}
+
 async function saveJson(file, value) {
   const dir = path.dirname(file);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const temp = path.join(dir, randomUUID() + '.tmp');
   try {
     await fs.writeFile(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
-    await fs.rename(temp, file);
+    await replaceSnapshot(temp, file);
   } catch (error) {
     if (error.code !== 'EEXIST') await fs.rm(temp, { force: true }).catch(() => {});
     throw error;
