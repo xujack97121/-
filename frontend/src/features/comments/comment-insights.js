@@ -1,5 +1,5 @@
 import { buildAnalyticsModel } from "../analytics/analytics.js";
-import { buildAiDataset, materializeAiReport } from "../analytics/ai-analysis.js";
+import { buildAiDataset, contentFingerprint, materializeAiReport } from "../analytics/ai-analysis.js";
 
 export const COMMENT_SENTIMENTS = [
   { key: "positive", label: "正向" },
@@ -44,6 +44,28 @@ export function buildNoteAnalysis(accountId, group) {
     record.sourceId, model.evidenceIndex[dataset.sourceIdToEvidenceRef[record.sourceId]].data.originalIndex,
   ]));
   return { model, dataset, sourceIndexes, total: comments.length };
+}
+
+// Cards only need to know whether the analyzed text changed, without building a full analytics model.
+export function commentInputKey(group) {
+  return contentFingerprint([group.title, group.comments.map(row => [row.content, row.time ?? "", row.region ?? ""])]);
+}
+
+export function commentCacheOptions(fingerprint, settings) {
+  return {
+    fingerprint, baseUrl: settings.baseUrl, model: settings.model,
+    wireApi: settings.wireApi, reasoningEffort: settings.reasoningEffort,
+    promptVersion: `${settings.promptVersion || ""}:comment-opinion-v1`,
+  };
+}
+
+export const ANALYSIS_STAGES = ["解读评论", "归纳观点", "舆情总结", "校验结果"];
+
+export function analysisStage(phase) {
+  if (phase === "opinion_synthesis") return 2;
+  if (phase === "finalizing" || phase === "completed") return 3;
+  if (["topic_merge", "need_merge", "recommendation_synthesis"].includes(phase)) return 1;
+  return 0;
 }
 
 export function materializeNoteInsights(raw, analysis) {

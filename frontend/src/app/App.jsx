@@ -28,6 +28,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { CommentsPanel } from "../features/comments/CommentsPanel.jsx";
+import { createCommentSessions } from "../features/comments/comment-sessions.js";
 import { NoteClonePanel } from "../features/note-clone/NoteClonePanel.jsx";
 import { useNoteClone } from '../features/note-clone/useNoteClone.js';
 import { useBrandProfile } from '../features/brand/useBrandProfile.js';
@@ -459,6 +460,8 @@ export function App() {
   const [analysisMounted, setAnalysisMounted] = useState(false);
   const [settingsTab, setSettingsTab] = useState(null);
   const [settingsRevision, setSettingsRevision] = useState(0);
+  const [commentSessions] = useState(() => createCommentSessions(desktop?.ai));
+  useEffect(() => commentSessions.connect(), [commentSessions]);
   const updates = useAppUpdates();
   const [runtimeStatuses, setRuntimeStatuses] = useState({});
   const [commentStartingByAccount, setCommentStartingByAccount] = useState({});
@@ -753,6 +756,7 @@ export function App() {
       } else if (accountDialog.mode === "remove") {
         const removedId = accountDialog.account.id;
         await accountApi.remove({ accountId: removedId, clearData: true });
+        commentSessions.remove(removedId);
         removeWorkspace(removedId);
         await refreshAccounts();
         notify("账号及其独立本地数据已移除。", "success");
@@ -1047,7 +1051,7 @@ export function App() {
               </div>}
               <div className="panel-route" hidden={activeTab !== "creators"}><CreatorDiscoveryPanel key={activeAccountId} accountId={activeAccountId} desktopMode={data.desktopMode} state={workspace.creators} setState={(value) => setWorkspaceSection("creators", value)} busy={creatorNavigationBusy} navigationBusy={creatorNavigationBusy} notify={panelNotify} onOpenProfile={openCreatorProfile} onOpenConversation={openCreatorConversation} onOpenTaskPage={openCreatorTaskPage} /></div>
               </>}
-              <div className="panel-route" hidden={activeTab !== "comments"}><CommentsPanel key={activeAccountId} accountId={activeAccountId} accountName={accountName} data={data} state={workspace.commentsPanel} setState={(value) => setWorkspaceSection("commentsPanel", value)} tasks={commentTasks} onStart={collectNoteComments} onStop={stopCommentCollection} onOpen={openCommentNote} activeNoteId={activeCommentNoteId} starting={commentStarting} notify={panelNotify} downloadCsv={downloadCsv} active={activeTab === "comments"} settingsRevision={settingsRevision} runtimeStatus={runtimeStatuses[activeAccountId]} onConfigure={() => setSettingsTab("ai")} /></div>
+              <div className="panel-route" hidden={activeTab !== "comments"}><CommentsPanel key={activeAccountId} accountId={activeAccountId} accountName={accountName} data={data} state={workspace.commentsPanel} setState={(value) => setWorkspaceSection("commentsPanel", value)} tasks={commentTasks} onStart={collectNoteComments} onStop={stopCommentCollection} onOpen={openCommentNote} activeNoteId={activeCommentNoteId} starting={commentStarting} notify={panelNotify} downloadCsv={downloadCsv} sessions={commentSessions} settingsRevision={settingsRevision} runtimeStatus={runtimeStatuses[activeAccountId]} onConfigure={() => setSettingsTab("ai")} /></div>
             </>
           ))}
         </section>

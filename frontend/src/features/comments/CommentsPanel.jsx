@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   IconChartBar, IconChevronLeft, IconChevronRight, IconDownload, IconFilter,
-  IconMessageCircle, IconPlayerStop, IconPlus, IconRefresh, IconTrash, IconX,
+  IconLoader2, IconMessageCircle, IconPlayerStop, IconPlus, IconRefresh, IconSparkles, IconTrash, IconX,
 } from "@tabler/icons-react";
 import { filterNoteComments, groupCommentNotes, summarizeNoteComments } from "./comment-notes.js";
 import "./comments-panel.css";
 import { CommentInsights } from "./CommentInsights.jsx";
+import { ANALYSIS_STAGES, analysisStage, commentInputKey } from "./comment-insights.js";
+import { analysisPending, commentSessionKey } from "./comment-sessions.js";
 
 const PAGE_SIZE = 50;
 const columns = [
@@ -37,7 +39,31 @@ function commentPlaceholder(group, pending) {
   return group.task?.status === "暂无评论" ? "笔记当前暂无公开评论" : "暂无已采集评论";
 }
 
-function CommentDetails({ accountId, group, filters, onClose, onStart, onStop, collecting, starting, busy, onExport, onConfigure, active, settingsRevision }) {
+const analysisLabels = {
+  queued: "AI 排队中", running: "AI 分析中", stopping: "正在停止分析", complete: "AI 已分析",
+  error: "AI 分析失败", cancelled: "AI 分析已取消", interrupted: "AI 分析中断", stale: "评论已更新，待分析",
+};
+
+function CardAnalysis({ group, session }) {
+  const inputKey = useMemo(() => commentInputKey(group), [group]);
+  const phase = !analysisPending(session) && inputKey !== session.inputKey ? "stale" : session.phase;
+  const progress = session.progress;
+  const running = phase === "running";
+  const stage = analysisStage(progress?.phase);
+  const batches = running && stage === 0 && progress?.totalBatches > 0;
+  const Icon = running ? IconLoader2 : IconSparkles;
+  return <span className={`comment-card-analysis is-${phase}`} role="status">
+    <span className="comment-card-analysis-label"><Icon size={14} className={running ? "comment-ai-spinner" : ""} aria-hidden="true" />{analysisLabels[phase]}</span>
+    {running && <span className="comment-card-analysis-stage">{batches
+      ? `${progress.completedBatches || 0} / ${progress.totalBatches} 批`
+      : ANALYSIS_STAGES[stage]}</span>}
+    {running && <span className="comment-ai-activity" aria-hidden="true">{batches && progress.completedBatches > 0
+      ? <i style={{ width: `${Math.min(100, 100 * progress.completedBatches / progress.totalBatches)}%`, animation: "none" }} />
+      : <i />}</span>}
+  </span>;
+}
+
+function CommentDetails({ accountId, group, filters, onClose, onStart, onStop, collecting, starting, busy, onExport, onConfigure, sessions, session, settingsRevision }) {
   const entity = group.platform === "douyin" ? "视频" : "笔记";
   const [page, setPage] = useState(1);
   const closeRef = useRef(null);
@@ -61,7 +87,7 @@ function CommentDetails({ accountId, group, filters, onClose, onStart, onStop, c
         <div><dt>已知地区</dt><dd>{stats.regionCount.toLocaleString()}</dd></div>
       </dl>
       {!!stats.unknownUsers && <p className="comment-muted">{stats.unknownUsers} 条评论缺少用户信息，未计入用户数</p>}
-      <CommentInsights accountId={accountId} group={group} collecting={collecting || starting} onConfigure={onConfigure} active={active} settingsRevision={settingsRevision} />
+      <CommentInsights accountId={accountId} group={group} collecting={collecting || starting} onConfigure={onConfigure} sessions={sessions} session={session} settingsRevision={settingsRevision} />
       <Distribution title="评论地区 · 前 6 项" rows={stats.regions.slice(0, 6)} total={stats.total} empty="暂无地区数据" />
       <Distribution title="评论发布时间 · 最近 7 个日期" rows={stats.days.slice(-7)} empty="暂无时间数据" tone="comment-time-distribution" />
       {!!stats.unknownTimes && <p className="comment-muted">{stats.unknownTimes} 条评论发布时间未知</p>}
@@ -90,7 +116,8 @@ function CommentDetails({ accountId, group, filters, onClose, onStart, onStop, c
   </aside>;
 }
 
-export function CommentsPanel({ accountId, accountName, data, state, setState, tasks, onStart, onStop, onOpen, activeNoteId, starting, notify, downloadCsv, onConfigure, active, settingsRevision, runtimeStatus }) {
+export function CommentsPanel({ accountId, accountName, data, state, setState, tasks, onStart, onStop, onOpen, activeNoteId, starting, notify, downloadCsv, onConfigure, sessions, settingsRevision, runtimeStatus }) {
+  const analyses = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
   const isDouyin = data.platform === "douyin";
   const entity = isDouyin ? "视频" : "笔记";
   const [deleting, setDeleting] = useState(false);
@@ -120,10 +147,13 @@ export function CommentsPanel({ accountId, accountName, data, state, setState, t
     const message = group
       ? `删除“${group.title}”？\n将移除这张卡片及其全部 ${group.comments.length} 条本地评论。`
       : `清空当前账号的全部 ${groups.length} 张卡片和 ${data.comments.length} 条本地评论？`;
-    if (!window.confirm(`${message}\n不会删除${isDouyin ? "抖音原视频" : "小红书原笔记"}或平台评论。此操作无法撤销。`)) return;
+    const hasSession = (group ? [group] : groups).some(item => analyses.has(commentSessionKey(accountId, item)));
+    const analysisNotice = hasSession ? "\n相关 AI 分析任务将停止，已保存的分析结果将一并删除。" : "";
+    if (!window.confirm(`${message}${analysisNotice}\n不会删除${isDouyin ? "抖音原视频" : "小红书原笔记"}或平台评论。此操作无法撤销。`)) return;
     setDeleting(true);
     try {
       await data.deleteCommentCard(group?.id ?? null);
+      sessions.remove(accountId, group?.id ?? null);
       notify(group ? "卡片及其本地评论已删除。" : "全部卡片及本地评论已清空。", "success");
       requestAnimationFrame(() => listRef.current?.focus({ preventScroll: true }));
     } catch (error) { notify(`删除失败：${error.message}`, "error"); }
@@ -163,6 +193,7 @@ export function CommentsPanel({ accountId, accountName, data, state, setState, t
         <div className="comment-note-grid">{visible.map((group) => {
           const collecting = activeNoteId === group.id;
           const opening = starting === group.id;
+          const session = analyses.get(commentSessionKey(accountId, group));
           const status = group.task?.status;
           const label = opening ? "正在打开" : collecting ? "采集中" : /失败/.test(status) ? status : group.comments.length ? "已采集" : status || "待采集";
           return <article key={group.id} className={`comment-note-card ${selected?.id === group.id ? "is-selected" : ""}`}>
@@ -174,6 +205,7 @@ export function CommentsPanel({ accountId, accountName, data, state, setState, t
               <h3>{group.title}</h3><p className="comment-card-author">{group.author}</p>
               <div className="comment-card-count"><strong>{group.comments.length.toLocaleString()}</strong><span>条评论</span></div>
               <p className="comment-card-excerpt">{group.comments[0]?.content || commentPlaceholder(group, opening || collecting)}</p>
+              {session && <CardAnalysis group={group} session={session} />}
             </button>
             <footer className="comment-card-actions">
               <button className="button quiet compact comment-card-delete" type="button" title={collecting || starting ? "请先停止采集再删除" : "删除卡片及其全部本地评论"} aria-label={`删除卡片：${group.title}`} disabled={collecting || Boolean(starting) || deleting} onClick={() => remove(group)}><IconTrash size={14} />删除</button>
@@ -183,7 +215,7 @@ export function CommentsPanel({ accountId, accountName, data, state, setState, t
         })}</div>
         {!visible.length && <div className="comment-empty"><IconMessageCircle size={28} /><strong>{scope === "collected" ? `暂无已采集的${entity}` : scope === "pending" ? `没有待采集${entity}` : `暂无${entity}评论`}</strong></div>}
       </div>
-      {selected && <CommentDetails key={selected.id} accountId={accountId} group={selected} filters={state} onClose={close} onStart={onStart} onStop={onStop} collecting={activeNoteId === selected.id} starting={Boolean(starting)} busy={deleting} onExport={exportRows} onConfigure={onConfigure} active={active} settingsRevision={settingsRevision} />}
+      {selected && <CommentDetails key={selected.id} accountId={accountId} group={selected} filters={state} onClose={close} onStart={onStart} onStop={onStop} collecting={activeNoteId === selected.id} starting={Boolean(starting)} busy={deleting} onExport={exportRows} onConfigure={onConfigure} sessions={sessions} session={analyses.get(commentSessionKey(accountId, selected))} settingsRevision={settingsRevision} />}
     </div>
   </div>;
 }

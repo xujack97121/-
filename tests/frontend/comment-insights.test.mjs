@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { buildNoteAnalysis, commentMetricValue, materializeNoteInsights, rankCommentExamples } from "../../frontend/src/features/comments/comment-insights.js";
+import { commentSessionKey, createCommentSessions, readCommentInsights } from "../../frontend/src/features/comments/comment-sessions.js";
 
 for (const value of [null, undefined, "", "未知", false, -1, Infinity]) assert.equal(commentMetricValue(value), null);
 assert.equal(commentMetricValue(0), 0);
 assert.equal(commentMetricValue("1.2万"), 12000);
 assert.equal(commentMetricValue("2,500"), 2500);
 const group = {
-  id: "sample-note", title: "样本笔记",
+  id: "sample-note", platform: "xhs", title: "样本笔记",
   comments: [
     { id: "c1", noteId: "sample-note", nickname: "不应发送的昵称", authorId: "private-user", content: "很有帮助", likes: 30, replyCount: 2 },
     { id: "c2", noteId: "sample-note", content: "太差了", likes: 12, replyCount: 15 },
@@ -60,3 +61,68 @@ assert.notEqual(buildNoteAnalysis("account-A", { ...group, id: "other-note" }).d
 assert.notEqual(buildNoteAnalysis("account-A", { ...group, comments: [...group.comments, { content: "新增" }] }).dataset.fingerprint, analysis.dataset.fingerprint);
 assert.equal(buildNoteAnalysis("account-A", { ...group, comments: group.comments.map((row) => ({ ...row, likes: 500 })) }).dataset.fingerprint, analysis.dataset.fingerprint, "Metric refresh does not invalidate a text-only AI classification");
 console.log("note-specific sentiment grounding, privacy, coverage and ranking: passed");
+
+const stored = new Map();
+const storage = {
+  getItem: key => stored.get(key) ?? null,
+  setItem: (key, value) => stored.set(key, value),
+  removeItem: key => stored.delete(key),
+};
+const calls = [];
+const stopped = [];
+let progress;
+const api = {
+  onProgress(handler) { progress = handler; },
+  analyze({ requestId }) { return new Promise(resolve => calls.push({ requestId, resolve })); },
+  async cancel(requestId) {
+    stopped.push(requestId);
+    return { cancelled: stopped.length > 1 };
+  },
+};
+const settings = { model: "fixture", baseUrl: "https://fixture.invalid/v1" };
+const sessions = createCommentSessions(api, storage);
+const accountB = buildNoteAnalysis("account-B", group);
+const keyA = commentSessionKey("account-A", group);
+const keyB = commentSessionKey("account-B", group);
+sessions.connect();
+sessions.start("account-A", group, analysis, settings);
+sessions.start("account-A", group, analysis, settings);
+sessions.start("account-B", group, accountB, settings);
+assert.equal(calls.length, 1, "Double clicks and other accounts cannot start concurrent requests");
+assert.equal(sessions.getSnapshot().get(keyB).phase, "queued");
+progress({ requestId: calls[0].requestId, phase: "batch_analysis", completedBatches: 1, totalBatches: 2, streamDelta: "private-stream" });
+assert.doesNotMatch([...stored.values()].join(""), /private-stream|private-user|很有帮助/);
+const restart = createCommentSessions(api, storage).getSnapshot();
+assert.equal(restart.get(keyA).phase, "interrupted");
+assert.equal(restart.get(keyA).progress.completedBatches, 1);
+assert.equal(restart.get(keyB).phase, "interrupted");
+assert.equal(calls.length, 1, "Opening the workbench does not repeat a provider request");
+
+await sessions.remove("account-A", group.id);
+assert.deepEqual(stopped, [calls[0].requestId]);
+assert.equal(calls.length, 1, "An unacknowledged stop must hold the slot until the first request settles");
+calls[0].resolve(raw);
+await Promise.resolve();
+assert.equal(calls.length, 2);
+assert.equal(sessions.getSnapshot().has(keyA), false);
+assert.equal(readCommentInsights(analysis, null, settings, storage), null, "Late responses must not recreate deleted reports");
+progress({ requestId: calls[0].requestId, phase: "finalizing" });
+assert.equal(sessions.getSnapshot().get(keyB).progress.phase, "preparing");
+calls[1].resolve(raw);
+await Promise.resolve();
+const saved = createCommentSessions(api, storage).getSnapshot().get(keyB);
+assert.equal(saved.phase, "complete");
+assert.deepEqual(readCommentInsights(accountB, saved.result, null, storage).counts, result.counts);
+assert.equal(readCommentInsights(analysis, saved.result, settings, storage), null);
+sessions.start("account-B", group, accountB, settings);
+sessions.start("account-A", group, analysis, settings);
+await sessions.remove("account-B");
+assert.equal(storage.getItem(saved.result.cacheKey), null);
+assert.equal(calls.length, 4, "Acknowledged deletion releases the next account immediately");
+calls[2].resolve(raw);
+await Promise.resolve();
+assert.equal(sessions.getSnapshot().get(keyA).phase, "running");
+assert.equal(sessions.getSnapshot().has(keyB), false);
+await sessions.remove("account-A");
+assert.equal(createCommentSessions(api, storage).getSnapshot().size, 0);
+console.log("comment sessions, cross-account queue, interrupted restart and deletion races: passed");

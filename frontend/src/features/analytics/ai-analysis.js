@@ -32,7 +32,7 @@ function stableStringify(value) {
   return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(",")}}`;
 }
 
-function contentFingerprint(value) {
+export function contentFingerprint(value) {
   const input = stableStringify(value);
   let first = 2166136261;
   let second = 2246822507;

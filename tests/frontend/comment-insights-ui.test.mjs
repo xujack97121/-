@@ -34,7 +34,7 @@ try {
     const requests = [];
     const cancelled = [];
     let captureListener;
-    let progressListener;
+    const progressListeners = new Set();
     globalThis.collectorDesktop = {
       isDesktop: true,
       accounts: { list: async () => ({ accounts, activeAccountId: "insights-A" }), switch: async () => ({ ok: true }) },
@@ -43,7 +43,7 @@ try {
       onCapture: (handler) => { captureListener = handler; return () => { captureListener = null; }; },
       ai: {
         getSettings: async () => ({ hasApiKey: true, baseUrl: "https://ai.example.test/v1", model: "test-model", wireApi: "chat_completions", promptVersion: "test-v1" }),
-        onProgress: (handler) => { progressListener = handler; return () => { progressListener = null; }; },
+        onProgress: (handler) => { progressListeners.add(handler); return () => progressListeners.delete(handler); },
         analyze: (payload) => { requests.push(payload); return new Promise((resolve, reject) => pending.set(payload.requestId, { resolve, reject, payload })); },
         cancel: async (id) => { cancelled.push(id); return { cancelled: true }; },
       },
@@ -70,12 +70,17 @@ try {
         });
       },
       fail: () => pending.get(requests.at(-1).requestId).reject(new Error("测试服务失败")),
-      progress: (requestId, message, details = {}) => progressListener?.({ requestId, message, ...details }),
+      progress: (requestId, message, details = {}) => progressListeners.forEach(handler => handler({ requestId, message, ...details })),
       add: (rows) => captureListener?.({ accountId: "insights-A", kind: "comments", runId: "test-capture", comments: rows, notes: [] }),
     };
   });
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
+  const dialogs = [];
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.type());
+    return dialog.dismiss();
+  });
   await page.goto(process.env.UI_TEST_URL || "http://127.0.0.1:5173/");
   await page.locator(".comment-card-open").click();
   await page.getByRole("button", { name: "分析评论", exact: true }).waitFor();
@@ -83,22 +88,32 @@ try {
   assert.equal(await page.getByRole("region", { name: "高讨论评论", exact: true }).locator("li").first().locator("blockquote").textContent(), "质量太差，不推荐。");
   assert.equal(await page.getByRole("region", { name: "高点赞评论", exact: true }).locator("li").first().locator("blockquote").textContent(), "很有帮助，解释清楚。");
   assert.equal(await page.evaluate(() => qa.requests.length), 0, "Opening a card must never send data automatically");
-  page.once("dialog", (dialog) => dialog.dismiss());
   await page.getByRole("button", { name: "分析评论", exact: true }).click();
-  assert.equal(await page.evaluate(() => qa.requests.length), 0);
-  page.once("dialog", async (dialog) => {
-    assert.match(dialog.message(), /ai\.example\.test/);
-    assert.match(dialog.message(), /5 条评论/);
-    await dialog.accept();
-  });
-  await page.getByRole("button", { name: "分析评论", exact: true }).click();
+  assert.deepEqual(dialogs, [], "Analyzing collected comments should start without a confirmation");
+  assert.equal(await page.evaluate(() => qa.requests.length), 1);
+  assert.equal(await page.evaluate(() => qa.requests[0].records.filter(row => row.kind === "comment").length), 5);
   await page.getByRole("button", { name: "停止分析", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => qa.requests[0].includePublicOpinion), true);
+  const firstCard = page.locator(".comment-note-card").filter({ hasText: "评论分析测试笔记" });
+  const firstStatus = firstCard.locator(".comment-card-analysis");
+  const tab = name => page.getByRole("navigation", { name: "采集模块" }).getByRole("button", { name });
+  await tab("笔记采集").click();
+  await page.evaluate(() => qa.progress(qa.requests[0].requestId, "已完成第一批", { phase: "batch_analysis", totalRecords: 6, analyzedRecords: 3, completedBatches: 1, totalBatches: 2 }));
+  await tab("笔记评论").click();
+  assert.deepEqual(await page.evaluate(() => qa.cancelled), [], "Changing modules must not cancel the session");
+  await page.getByRole("button", { name: "关闭评论分析", exact: true }).click();
+  assert.match(await firstStatus.textContent(), /分析中.*1\s*\/\s*2\s*批/);
+  assert.deepEqual(await page.evaluate(() => qa.cancelled), [], "Closing details must keep the job running");
+  await page.screenshot({ path: path.join(output, "background-analysis.png") });
   await page.evaluate(() => qa.progress(qa.requests.at(-1).requestId, "正在综合评论观点，生成舆情判断与回应建议", { phase: "opinion_synthesis", elapsedMs: 72000, totalRecords: 6, analyzedRecords: 6, totalBatches: 1, completedBatches: 1 }));
+  await firstStatus.filter({ hasText: "舆情总结" }).waitFor();
+  await firstCard.locator(".comment-card-open").click();
+  assert.equal(await page.evaluate(() => qa.requests.length), 1, "Reopening observes the existing session");
   await page.waitForFunction(() => document.querySelector(".comment-ai-stages [aria-current=step]")?.textContent === "舆情总结");
   assert.equal(await page.locator(".comment-ai-stages [aria-current=step]").textContent(), "舆情总结");
   assert.match(await page.getByRole("status", { name: "AI 分析进度" }).textContent(), /1 分 12 秒/);
-  assert.notEqual(await page.locator(".comment-ai-spinner").evaluate((el) => getComputedStyle(el).animationName), "none");
+  const detailProgress = page.locator(".comment-ai-progress");
+  assert.notEqual(await detailProgress.locator(".comment-ai-spinner").evaluate((el) => getComputedStyle(el).animationName), "none");
   await page.waitForFunction(() => {
     const toolbar = document.querySelector(".comment-ai-toolbar").getBoundingClientRect();
     const progress = document.querySelector(".comment-ai-progress").getBoundingClientRect();
@@ -107,8 +122,7 @@ try {
   });
   await page.screenshot({ path: path.join(output, "opinion-running-desktop.png") });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  assert.equal(await page.locator(".comment-ai-spinner").evaluate((el) => getComputedStyle(el).animationName), "none");
-  assert.equal(await page.locator(".comment-ai-activity i").evaluate((el) => getComputedStyle(el).animationName), "none");
+  assert.ok(await page.locator(".comment-ai-spinner, .comment-ai-activity i").evaluateAll(els => els.every(el => getComputedStyle(el).animationName === "none")));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: path.join(output, "opinion-running-mobile.png") });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -120,6 +134,7 @@ try {
   assert.equal(await page.getByText("错误任务进度", { exact: true }).count(), 0);
   await page.evaluate(() => qa.complete());
   await page.getByRole("button", { name: "重新分析", exact: true }).waitFor();
+  assert.match(await firstStatus.textContent(), /已分析/);
   assert.equal(await page.locator(".comment-ai-progress").count(), 0);
   assert.equal(await page.locator(".comment-opinion-section").count(), 5);
   await page.locator(".comment-opinion-section details").first().locator("summary").click();
@@ -156,27 +171,82 @@ try {
   await page.evaluate(() => qa.add([{ id: "c1", noteId: "note-a", nickname: "用户甲", authorId: "private-uid", content: "很有帮助，解释清楚。", likes: null, replyCount: null }]));
   assert.match(await page.getByRole("region", { name: "高点赞评论", exact: true }).locator("li").first().textContent(), /点赞 180/);
   assert.deepEqual(await page.locator(".comment-sentiment-stat strong").allTextContents(), ["1条", "1条", "2条"]);
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "重新分析", exact: true }).click();
+  assert.deepEqual(dialogs, [], "Reanalysis should also start in one click");
+  assert.equal(await page.evaluate(() => qa.requests.length), 2);
   await page.evaluate(() => qa.fail());
   await page.getByText("测试服务失败", { exact: true }).waitFor();
+  assert.match(await firstStatus.textContent(), /分析失败/);
   assert.deepEqual(await page.locator(".comment-sentiment-stat strong").allTextContents(), ["1条", "1条", "2条"], "Failure preserves the previous valid report");
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "重新分析", exact: true }).click();
   await page.getByRole("button", { name: "停止分析", exact: true }).click();
   await page.getByText("分析已取消", { exact: true }).waitFor();
-  page.once("dialog", (dialog) => dialog.accept());
+  assert.match(await firstStatus.textContent(), /已取消/);
+  const stoppedRequest = await page.evaluate(() => qa.requests.at(-1).requestId);
   await page.getByRole("button", { name: "重新分析", exact: true }).click();
   const lateRequest = await page.evaluate(() => qa.requests.at(-1).requestId);
+  await page.evaluate(id => qa.complete(id), stoppedRequest);
+  assert.match(await firstStatus.textContent(), /分析中/);
   await page.locator(".account-chip").filter({ hasText: "分析账号 B" }).click();
   await page.locator(".comment-card-open").click();
+  assert.equal(await page.locator(".comment-card-analysis").count(), 0);
+  assert.deepEqual(await page.evaluate(() => qa.cancelled), [stoppedRequest]);
   await page.evaluate((id) => qa.complete(id), lateRequest);
   assert.deepEqual(await page.locator(".comment-sentiment-stat strong").allTextContents(), ["—条", "—条", "—条"], "A late account A result must not populate account B");
-  assert.ok(await page.evaluate((id) => qa.cancelled.includes(id), lateRequest));
   await page.locator(".account-chip").filter({ hasText: "分析账号 A" }).click();
   await page.getByRole("button", { name: "重新分析", exact: true }).waitFor();
+  assert.match(await firstStatus.textContent(), /已分析/);
+  assert.deepEqual(await page.evaluate(() => qa.cancelled), [stoppedRequest]);
+  await page.evaluate(() => qa.add(Array.from({ length: 3 }, (_, index) => ({
+    id: "other-" + index, noteId: "note-other", nickname: "顾客", content: "其他笔记的评论" + index,
+  }))));
+  const otherCard = page.locator(".comment-note-card").filter({ hasText: "其他笔记的评论" });
+  const otherStatus = otherCard.locator(".comment-card-analysis");
+  await page.getByRole("button", { name: "重新分析", exact: true }).click();
+  await otherCard.locator(".comment-card-open").click();
+  await page.getByRole("button", { name: "分析评论", exact: true }).click();
+  await otherStatus.filter({ hasText: "排队中" }).waitFor();
+  assert.equal(await page.evaluate(() => qa.requests.length), 5);
+  await page.getByRole("button", { name: "取消排队" }).click();
+  assert.match(await otherStatus.textContent(), /已取消/);
+  assert.deepEqual(await page.evaluate(() => qa.cancelled), [stoppedRequest], "Cancelling a queued session must leave the other card alone");
+  await page.getByRole("button", { name: "分析评论", exact: true }).click();
+  await page.getByRole("button", { name: "关闭评论分析", exact: true }).click();
+  await page.screenshot({ path: path.join(output, "analysis-queue.png") });
+  await page.getByRole("button", { name: "数据看板", exact: true }).click();
+  await page.getByRole("button", { name: /查看完整分析/ }).click();
+  await page.locator(".analysis-route").waitFor();
+  assert.equal(await page.locator(".comments-panel").count(), 0, "The whole comments view is unmounted");
+  await page.evaluate(() => qa.complete());
+  await page.waitForFunction(() => qa.requests.length === 6);
+  assert.equal(await page.evaluate(() => qa.requests.at(-1).records.filter(row => row.kind === 'comment').length), 3);
+  await page.evaluate(() => qa.progress(qa.requests.at(-1).requestId, "后台归纳测试", { phase: "topic_merge", totalBatches: 1, completedBatches: 1 }));
+  assert.equal(await page.getByText("后台归纳测试").count(), 0, "A comment session must not overwrite dashboard progress");
+  await page.getByRole("button", { name: "返回全部账号总看板" }).click();
+  await page.getByRole("button", { name: "隐藏数据看板" }).click();
+  await firstStatus.filter({ hasText: "已分析" }).waitFor();
+  await otherStatus.filter({ hasText: "归纳观点" }).waitFor();
+  await page.evaluate(() => qa.complete());
+  await otherStatus.filter({ hasText: "已分析" }).waitFor();
+  await otherCard.locator(".comment-card-open").click();
+  await page.getByRole("button", { name: "重新分析", exact: true }).waitFor();
+  assert.deepEqual(await page.locator(".comment-sentiment-stat strong").allTextContents(), ["0条", "0条", "3条"]);
+  await firstCard.locator(".comment-card-open").click();
+  assert.deepEqual(await page.locator(".comment-sentiment-stat strong").allTextContents(), ["1条", "1条", "2条"]);
+  await page.reload();
+  await firstStatus.filter({ hasText: "已分析" }).waitFor();
+  await firstCard.locator(".comment-card-open").click();
+  await page.getByRole("button", { name: "重新分析", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => qa.requests.length), 0, "A fresh window restores the session without another model request");
+  assert.deepEqual(await page.locator(".comment-sentiment-stat strong").allTextContents(), ["1条", "1条", "2条"]);
+  await page.evaluate(() => localStorage.removeItem("xhs-comment-analysis-sessions-v1"));
+  await page.reload();
+  await firstCard.locator(".comment-card-open").click();
+  await firstStatus.filter({ hasText: "已分析" }).waitFor();
+  assert.equal(await page.evaluate(() => qa.requests.length), 0, "Existing cached reports are indexed without another model request");
   await page.evaluate(() => qa.add([{ id: "c6", noteId: "note-a", content: "新增评论", nickname: "新增用户" }]));
   await page.getByRole("button", { name: "分析评论", exact: true }).waitFor();
+  assert.match(await firstStatus.textContent(), /评论已更新/);
   assert.deepEqual(await page.locator(".comment-sentiment-stat strong").allTextContents(), ["—条", "—条", "—条"], "Changed text requires a fresh analysis");
   await page.getByRole("button", { name: "管理当前账号", exact: true }).click();
   await page.getByRole("menuitem", { name: "设置", exact: true }).click();
@@ -210,7 +280,7 @@ try {
   const nestedRows = await dom.evaluate(COMMENT_DOM_CAPTURE_SCRIPT);
   assert.equal(nestedRows.find((row) => row.id === "parent").likes, null, "A child's likes must not become the parent's likes");
   await dom.close();
-  console.log(`Sentiment UI, AI consent/cache/cancellation/isolation and DOM metrics passed. Screenshots: ${output}`);
+  console.log(`Sentiment UI, one-click analysis, cache, cancellation, isolation and DOM metrics passed. Screenshots: ${output}`);
 } finally {
   await browser.close();
 }

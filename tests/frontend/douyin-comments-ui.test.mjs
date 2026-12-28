@@ -127,11 +127,14 @@ try {
   assert.equal(await page.getByRole("button", { name: "分析评论", exact: true }).isEnabled(), false);
   await page.getByRole("button", { name: "停止采集", exact: true }).click();
   await captureStatus.filter({ hasText: "请在左侧完成抖音安全验证" }).waitFor();
-  page.once("dialog", async (dialog) => {
-    assert.match(dialog.message(), /本视频/);
-    await dialog.accept();
+  const dialogs = [];
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.type());
+    return dialog.dismiss();
   });
   await page.getByRole("button", { name: "分析评论", exact: true }).click();
+  assert.deepEqual(dialogs, [], "Analyzing video comments should start without a confirmation");
+  assert.equal(await page.evaluate(() => qa.calls.filter(item => item.method === "analyze").length), 1);
   await page.getByRole("button", { name: "重新分析", exact: true }).waitFor();
   assert.equal(await page.locator(".comment-sentiment-stat").count(), 3);
   assert.ok((await page.locator(".comment-details").textContent()).includes("整体"));
@@ -157,6 +160,7 @@ try {
   await page.reload();
   await page.getByRole("button", { name: "视频评论", exact: true }).waitFor();
   assert.equal(await page.locator(".comment-card-count strong").textContent(), "3", "Douyin data survives reload");
+  assert.match(await page.locator(".comment-card-analysis").textContent(), /已分析/);
   assert.deepEqual(errors, []);
   console.log("Douyin platform creation, comments, AI, account isolation and responsive UI: passed");
 } finally {

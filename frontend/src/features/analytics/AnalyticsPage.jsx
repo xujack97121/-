@@ -551,7 +551,7 @@ export function AnalyticsPage({ accounts, workspaces, initialAccountId, onBack, 
   useEffect(() => {
     if (!aiApi?.onProgress) return undefined;
     return aiApi.onProgress((progress = {}) => {
-      if (progress.requestId && aiRequestRef.current && progress.requestId !== aiRequestRef.current) return;
+      if (!aiRequestRef.current || progress.requestId !== aiRequestRef.current) return;
       const {
         streamReset,
         streamDelta,

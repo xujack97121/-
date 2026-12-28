@@ -21,10 +21,10 @@
 .comment-card-scroll { min-width: 0; flex: 1; overflow: auto; padding: 16px var(--inset); }
 .comment-card-scroll:has(.comment-empty) { display: grid; align-content: center; }
 .comment-note-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 12px; align-content: start; }
-.comment-note-card { min-width: 0; border: 1px solid var(--line); border-radius: 15px; background: #fff; overflow: hidden; transition: border-color .18s; }
+.comment-note-card { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 15px; background: #fff; overflow: hidden; transition: border-color .18s; }
 .comment-note-card:hover { border-color: var(--apricot-300); }
 .comment-note-card.is-selected { border-color: var(--coral-deep); box-shadow: inset 3px 0 var(--coral-deep); }
-.comment-card-open { display: block; width: 100%; padding: 14px 14px 8px; border: 0; background: transparent; color: var(--cocoa); text-align: left; cursor: pointer; }
+.comment-card-open { display: flex; flex-direction: column; flex: 1; width: 100%; padding: 14px 14px 8px; border: 0; background: transparent; color: var(--cocoa); text-align: left; cursor: pointer; }
 .comment-card-open:focus-visible { outline-offset: -3px; }
 .comment-card-status { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--success); }
 .comment-card-status svg:last-child { margin-left: auto; color: var(--muted); }
@@ -34,6 +34,13 @@
 .comment-card-count strong { font-size: 24px; color: var(--coral-deep); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .comment-card-count span { font-size: 12px; color: var(--muted); flex-shrink: 0; }
 .comment-card-excerpt { margin: 8px 0 0; height: 38px; font-size: 12px; line-height: 19px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.comment-card-analysis { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 10px; color: var(--secondary); font-size: 12px; line-height: 18px; }
+.comment-card-analysis-label { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.comment-card-analysis.is-running { color: var(--coral-deep); }
+.comment-card-analysis.is-complete { color: var(--success); }
+.comment-card-analysis.is-error, .comment-card-analysis.is-interrupted { color: var(--danger); }
+.comment-card-analysis-stage { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11px; }
+.comment-card-analysis .comment-ai-activity { width: 100%; height: 3px; margin: 0 0 4px; border-radius: 3px; }
 .comment-card-actions { display: flex; align-items: center; justify-content: space-between; padding: 2px 8px 8px; }
 .button.comment-card-delete { color: var(--muted); }
 .button.comment-card-delete:hover:not(:disabled) { color: var(--danger); }
