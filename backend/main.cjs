@@ -4,7 +4,7 @@ const { pathToFileURL } = require("node:url");
 const { app, BrowserWindow, WebContentsView, ipcMain, net, screen, shell, session, dialog } = require("electron");
 const { createCaptureEngine, makeCaptureState, captureCount } = require('./capture/capture-engine.cjs');
 const { NoteCovers } = require('./capture/note-covers.cjs');
-const { platformHome, isPlatformPage, platformNavigationUrl, douyinVideoUrl, isXhsCapturePage } = require('./platform/content-platforms.cjs');
+const { platformHome, isPlatformPage, platformNavigationUrl, douyinVideoUrl, isXhsCapturePage, xhsNoteId } = require('./platform/content-platforms.cjs');
 const { isDouyinCapturePage, DOUYIN_PAGE_STATE_SCRIPT } = require('./capture/douyin-capture.cjs');
 const { NoteCloneService } = require("./operations/note-clone-service.cjs");
 const { CloneStore } = require("./operations/clone-store.cjs");
@@ -30,7 +30,7 @@ const APP_ICON_PATH = resolveAppIconPath({
   projectRoot: PROJECT_ROOT,
 });
 const { startTask, stopAutoScroll, scrollOneStep, startAutoScroll, publishCapturePayload, readResponseBody, attachNetworkCapture, scheduleDebuggerRecovery } = createCaptureEngine({
-  sendStatus, sendToRenderer: (channel, payload) => sendToRenderer(channel, payload), noteIdFromUrl,
+  sendStatus, sendToRenderer: (channel, payload) => sendToRenderer(channel, payload),
   timers: { setTimeout, setInterval, clearTimeout, clearInterval },
 });
 
@@ -65,11 +65,6 @@ function isNoteId(value) {
   return /^[a-f\d]{24}$/i.test(String(value || ""));
 }
 
-function noteIdFromUrl(rawUrl) {
-  try { return new URL(rawUrl).pathname.match(/\/(?:explore|discovery\/item)\/([a-f\d]{24})/i)?.[1] || ""; }
-  catch { return ""; }
-}
-
 function requireContext(accountId) {
   const id = String(accountId || "").toLowerCase();
   const context = accountContexts.get(id);
@@ -80,8 +75,7 @@ function requireContext(accountId) {
 function hasNoteNavigationToken(rawUrl, expectedNoteId) {
   try {
     const url = new URL(rawUrl);
-    return isXhsPage(url.href)
-      && noteIdFromUrl(url.href) === String(expectedNoteId || "")
+    return xhsNoteId(url.href) === expectedNoteId
       && Boolean(url.searchParams.get("xsec_token"));
   } catch {
     return false;
@@ -277,7 +271,7 @@ function wireBrowserEvents(context) {
     const url = event.url ?? legacyUrl ?? contents.getURL();
     if (context.platform === "douyin" && context.capture.active && context.capture.navigationStarted && !isDouyinCapturePage(url, context.capture.noteId))
       stopAutoScroll(context, "已离开目标视频，评论采集已停止");
-    if (context.platform === "xhs" && context.capture.active && context.capture.navigationStarted && !context.capture.searchNavigation
+    if (context.platform === "xhs" && context.capture.active && context.capture.navigationStarted && !context.capture.pageNavigation
       && context.capture.targetUrl && !isXhsCapturePage(url, context.capture) && !isXhsCapturePage(contents.getURL(), context.capture)) {
       const starting = Boolean(context.capture.pendingStartRunId);
       stopAutoScroll(context, starting
@@ -291,7 +285,7 @@ function wireBrowserEvents(context) {
   contents.on("did-finish-load", () => {
     publishNavigation();
     const runId = context.capture.pendingStartRunId;
-    if (runId && !context.capture.searchNavigation && context.capture.active && context.capture.navigationStarted && context.capture.runId === runId) {
+    if (runId && !context.capture.pageNavigation && context.capture.active && context.capture.navigationStarted && context.capture.runId === runId) {
       context.capture.pendingStartRunId = "";
       if (context.capture.startTimer) clearTimeout(context.capture.startTimer);
       context.capture.startTimer = setTimeout(() => startAutoScroll(context, runId), 700);
@@ -481,7 +475,7 @@ async function disposeAccountContext(context, { clearData = false } = {}) {
   operationQueue.stop(context.id);
   directMessages?.stop(context.id);
   context.disposed = true;
-  context.capture.searchNavigation?.abort();
+  context.capture.pageNavigation?.abort();
   try { await creators?.dispose(context.id); }
   catch { /* Account teardown must continue if an in-flight discovery fails. */ }
   if (context.capture.scrollTimer) clearInterval(context.capture.scrollTimer);

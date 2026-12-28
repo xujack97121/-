@@ -31,6 +31,13 @@ function platformNavigationUrl(rawUrl, platform = "xhs") {
   } catch { return ""; }
 }
 
+function xhsNoteId(rawUrl) {
+  if (!isPlatformPage(rawUrl, "xhs")) return "";
+  const url = new URL(rawUrl);
+  if (!["xiaohongshu.com", "www.xiaohongshu.com"].includes(url.hostname)) return "";
+  return url.pathname.match(/^\/(?:explore|discovery\/item|search_result|user\/profile\/[a-f\d]{24})\/([a-f\d]{24})\/?$/i)?.[1] || "";
+}
+
 function isXhsCapturePage(rawUrl, task) {
   try {
     if (!isPlatformPage(rawUrl, "xhs") || !task?.targetUrl) return false;
@@ -40,8 +47,8 @@ function isXhsCapturePage(rawUrl, task) {
       || [current.hostname, target.hostname].every((host) => ["xiaohongshu.com", "www.xiaohongshu.com"].includes(host));
     if (!sameHost) return false;
     if (task.kind === "comments") {
-      const id = current.pathname.match(/^\/(?:explore|discovery\/item)\/([a-f\d]{24})\/?$/i)?.[1];
-      return Boolean(id && id === task.noteId);
+      if (task.purpose === "direct-message" && !/^\/(?:explore|discovery\/item)\//i.test(current.pathname)) return false;
+      return Boolean(task.noteId) && xhsNoteId(rawUrl) === task.noteId;
     }
     const pathname = (url) => url.pathname.replace(/\/+$/, "") || "/";
     if (pathname(target) === "/search_result") return isXhsSearchPage(rawUrl, target.searchParams.get("keyword"));
@@ -99,4 +106,4 @@ function douyinResponseScope(rawUrl, noteId, commentIds = new Set()) {
   } catch { return ""; }
 }
 
-module.exports = { accountPlatform, platformHome, isPlatformPage, platformNavigationUrl, isXhsCapturePage, xhsResponseScope, douyinVideoId, douyinVideoUrl, douyinResponseScope };
+module.exports = { accountPlatform, platformHome, isPlatformPage, platformNavigationUrl, xhsNoteId, isXhsCapturePage, xhsResponseScope, douyinVideoId, douyinVideoUrl, douyinResponseScope };

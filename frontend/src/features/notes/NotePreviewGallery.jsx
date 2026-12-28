@@ -64,7 +64,7 @@ function NoteCard({ accountId, row, selected, setSelected, onOpenLink, onContext
     <div className="note-preview-actions">
       <button className="button compact note-clone-action" type="button" aria-label={`一键复刻：${title}`} title="仿写文案并生成配图，最多同时生成 3 张，按服务商用量计费" onClick={() => onClone(row)}><IconSparkles size={15} />一键复刻</button>
       <button className={`button quiet compact is-${collection.kind}`} type="button" disabled={collection.disabled} aria-label={`${collected ? '查看评论' : collection.label}：${title}`}
-        title={collected ? `已采集 ${collection.count.toLocaleString()} 条评论，点击查看` : ['failed', 'stopped'].includes(collection.kind) ? `${collection.label}，点击重新采集` : collection.label}
+        title={collected ? `已采集 ${collection.count.toLocaleString()} 条评论，点击查看` : ['failed', 'stopped', 'empty'].includes(collection.kind) ? `${collection.label}，点击重新采集` : collection.label}
         onClick={() => collected ? onViewComments(row) : onCollectComments(row)}>{collected ? <IconCircleCheck size={14} /> : <IconMessageCircle size={14} />}{collection.label}</button>
     </div>
   </article>;

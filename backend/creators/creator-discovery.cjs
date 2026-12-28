@@ -1,7 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 const data = require("./creator-data.cjs");
-const { openXhsSearch, isSearchTransition, SearchNavigationError } = require("../platform/xhs-search.cjs");
+const { openXhsPage, isSearchTransition, XhsNavigationError } = require("../platform/xhs-search.cjs");
 const page = require("./creator-page.cjs");
 const { openConversationScript } = require("../operations/direct-message-page.cjs");
 
@@ -153,11 +153,11 @@ function createCreatorDiscovery({
     const url = data.searchUrl(keyword, minFollowers !== null || maxFollowers !== null);
     run.searchNavigation = new AbortController();
     try {
-      await openXhsSearch(run.contents, url, { creatorSearch: true, signal: run.searchNavigation.signal, timeoutMs: navigationTimeoutMs });
+      await openXhsPage(run.contents, url, { creatorSearch: true, signal: run.searchNavigation.signal, timeoutMs: navigationTimeoutMs });
       check(run);
     } catch (error) {
       check(run);
-      if (error instanceof SearchNavigationError) throw error;
+      if (error instanceof XhsNavigationError) throw error;
       if (error.code === "ERR_TOO_MANY_REDIRECTS") throw new Error("达人搜索页面反复重定向，请检查任务页面后重试");
       throw new Error("达人搜索页面加载失败，请检查网络或任务页面后重试");
     } finally { run.searchNavigation = null; }

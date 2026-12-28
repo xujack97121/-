@@ -1,5 +1,13 @@
 const { XHS_PAGE_TOOLS } = require("../platform/xhs-search.cjs");
 
+const NOTE_PAGE_STATE_SCRIPT = String.raw`(() => {
+  const { first, blocked } = ${XHS_PAGE_TOOLS};
+  const note = first(document, '#noteContainer, .note-detail-mask');
+  const detail = note && first(note, '#detail-title, #detail-desc, .note-content, .note-scroller, .video-player');
+  const comments = first(note || document, '.comments-container, .comment-list, .comment-item, [class*="commentList"]');
+  return { visible: Boolean(detail || comments), blocked: blocked('在左侧网页') };
+})()`;
+
 const COMMENT_DOM_CAPTURE_SCRIPT = String.raw`(() => {
   const visible = (element) => {
     if (!element) return false;
@@ -8,6 +16,7 @@ const COMMENT_DOM_CAPTURE_SCRIPT = String.raw`(() => {
     return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
   };
   const textOf = (element) => String(element?.innerText || element?.textContent || '').replace(/\s+/g, ' ').trim();
+  const root = [...document.querySelectorAll('#noteContainer, .note-detail-mask')].find(visible) || document;
   const profileSelector = 'a[href*="/user/profile/"]';
   const timeSource = '(?:刚刚|\\d+\\s*(?:秒钟?|分钟|小时|天|周|个月|月|年)前|今天\\s*\\d{1,2}:\\d{2}|昨天\\s*\\d{1,2}:\\d{2}|\\d{1,2}-\\d{1,2}(?:\\s+\\d{1,2}:\\d{2})?|\\d{4}-\\d{1,2}-\\d{1,2}(?:\\s+\\d{1,2}:\\d{2})?)';
   const regionSource = '(?:北京|上海|天津|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|河南|湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|台湾|内蒙古|广西|西藏|宁夏|新疆|香港|澳门|海外|其他)';
@@ -32,11 +41,11 @@ const COMMENT_DOM_CAPTURE_SCRIPT = String.raw`(() => {
     '[class*="reply-container"] .comment-item'
   ];
   for (const selector of preferredSelectors) {
-    for (const element of document.querySelectorAll(selector)) addCandidate(element);
+    for (const element of root.querySelectorAll(selector)) addCandidate(element);
   }
 
   if (!candidates.length) {
-    const profileLinks = Array.from(document.querySelectorAll(profileSelector))
+    const profileLinks = Array.from(root.querySelectorAll(profileSelector))
       .filter((link) => /(?:xsec_source=pc_comment|channel_type=web_note_detail)/.test(link.href || ''));
     for (const link of profileLinks) {
       let current = link.parentElement;
@@ -127,13 +136,16 @@ const COMMENT_DOM_CAPTURE_SCRIPT = String.raw`(() => {
 })()`;
 
 const COMMENT_SCROLL_SCRIPT = String.raw`(() => {
-  const { first, visible, blocked } = ${XHS_PAGE_TOOLS};
+  const { first, visible, blocked, text } = ${XHS_PAGE_TOOLS};
   const reason = blocked('在左侧网页');
   if (reason) return { blocked: reason };
 
   const note = first(document, '#noteContainer, .note-detail-mask');
-  const panel = first(note || document, '.comments-container, .comment-list, [class*="commentList"]') || note;
-  if (!panel) return { atBottom: true };
+  const list = first(note || document, '.comments-container, .comment-list, [class*="commentList"]');
+  const panel = list || note;
+  if (!panel) return { atBottom: true, waiting: true };
+  const empty = first(panel, '.no-comments, .empty-comments, .empty, .empty-container, .comments-empty');
+  if (empty && /暂无评论|还没有评论|还没有人评论|暂无相关评论|抢首评|来发表第一条评论/.test(text(empty))) return { empty: true, atBottom: true };
   const matches = Array.from(panel.querySelectorAll('button,[role="button"],span,div'))
     .filter((element) => visible(element)
       && /^展开\s*\d+\s*条回复$/.test((element.textContent || '').trim())
@@ -145,17 +157,29 @@ const COMMENT_SCROLL_SCRIPT = String.raw`(() => {
   }
   // A note can be open above a much longer feed. Follow the comment's ancestors only.
   const item = first(panel, '.comment-item, [class*="commentItem"]');
-  let scroller = item?.parentElement || panel;
+  const reachedEnd = () => {
+    const chat = !list && !item && first(note, '.engage-bar .chat-wrapper');
+    if (chat && !chat.dataset.collectorOpened && !chat.closest('form') && !chat.querySelector('input,textarea,[contenteditable]')
+        && /^(评论|\d[\d,.]*万?\+?)$/.test(text(chat))) {
+      chat.dataset.collectorOpened = 'true';
+      chat.click();
+      return { expanded: true, atBottom: true };
+    }
+    return { atBottom: true, waiting: !item, expanded: matches.length > 0 };
+  };
+  // In a narrow window the note body must scroll before the comment list mounts.
+  let scroller = item?.parentElement || list || first(panel, '.note-scroller, .note-content, #detail-desc') || panel;
   while (scroller && scroller !== document.scrollingElement) {
     const style = getComputedStyle(scroller);
     if (scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(style.overflowY)) break;
-    if (style.position === 'fixed') return { atBottom: true, expanded: matches.length > 0 };
+    if (style.position === 'fixed') return reachedEnd();
     scroller = scroller.parentElement;
   }
-  if (!scroller) return { atBottom: true, expanded: matches.length > 0 };
+  if (!scroller) return reachedEnd();
   const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 8;
-  if (!atBottom) scroller.scrollBy({ top: Math.max(1, scroller.clientHeight * 0.82), behavior: 'smooth' });
-  return { atBottom, expanded: matches.length > 0 };
+  if (atBottom) return reachedEnd();
+  scroller.scrollBy({ top: Math.max(1, scroller.clientHeight * 0.82), behavior: 'smooth' });
+  return { atBottom: false, expanded: matches.length > 0 };
 })()`;
 
-module.exports = { COMMENT_DOM_CAPTURE_SCRIPT, COMMENT_SCROLL_SCRIPT };
+module.exports = { NOTE_PAGE_STATE_SCRIPT, COMMENT_DOM_CAPTURE_SCRIPT, COMMENT_SCROLL_SCRIPT };

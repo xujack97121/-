@@ -1,5 +1,5 @@
 const XHS_WEB_ORIGIN = "https://www.xiaohongshu.com/";
-const { platformNavigationUrl } = require("../platform/content-platforms.cjs");
+const { platformNavigationUrl, xhsNoteId } = require("../platform/content-platforms.cjs");
 const { imageUrl } = require("./note-clone.cjs");
 
 const asText = (value) => value == null ? "" : String(value);
@@ -176,8 +176,7 @@ function commentFromNode(node, sourceUrl) {
 }
 
 function normalizeDomComments(sourceUrl, rows) {
-  let noteId = "";
-  try { noteId = new URL(sourceUrl).pathname.match(/\/(?:explore|discovery\/item)\/([a-f\d]{24})/i)?.[1] || ""; } catch { /* keep blank */ }
+  const noteId = xhsNoteId(sourceUrl);
   const comments = (Array.isArray(rows) ? rows : []).map((row) => {
     const content = asText(row?.content).trim();
     const nickname = asText(row?.nickname).trim();

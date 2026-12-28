@@ -45,6 +45,12 @@ test("XHS tasks stay on the requested keyword, author or note, never the recomme
   assert.equal(isXhsCapturePage(`${ORIGIN}/user/profile/${OTHER}`, author), false);
   const comments = { kind: "comments", targetUrl: `${ORIGIN}/explore/${NOTE}`, noteId: NOTE };
   assert.equal(isXhsCapturePage(`${ORIGIN}/discovery/item/${NOTE}/?xsec_token=fixture`, comments), true);
+  assert.equal(isXhsCapturePage(`${ORIGIN}/search_result/${NOTE}?xsec_token=fixture`, comments), true);
+  assert.equal(isXhsCapturePage(`${ORIGIN}/user/profile/${OTHER}/${NOTE}`, comments), true);
+  assert.equal(isXhsCapturePage(`${ORIGIN}/search_result/${NOTE}`, { ...comments, purpose: "direct-message" }), false);
+  assert.equal(isXhsCapturePage(`${ORIGIN}/user/profile/${NOTE}`, comments), false);
+  assert.equal(isXhsCapturePage(`${ORIGIN}/search_result/?keyword=${NOTE}`, comments), false);
+  assert.equal(isXhsCapturePage(`${ORIGIN}/user/profile/${NOTE}/${OTHER}`, comments), false);
   assert.equal(isXhsCapturePage(`${ORIGIN}/explore/${OTHER}`, comments), false);
 });
 

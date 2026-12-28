@@ -33,6 +33,18 @@ function fixtureResponse(request, origin, platform, label) {
     return new Response("", { status: 302, headers: { Location: "https://embedded.example/ready?token=fixture-private" } });
   if (url.pathname === "/external-main-redirect")
     return new Response("", { status: 302, headers: { Location: "https://outside.example/login?token=fixture-private" } });
+  if (platform === "xhs" && url.pathname === `/explore/${NOTE}` && url.searchParams.has("comment-relay")) {
+    return new Response(`<main>Note</main><script>
+      const target = location.href;
+      addEventListener('DOMContentLoaded', async () => {
+        history.replaceState({}, '', '/explore');
+        await fetch('/api/sns/web/v2/comment/page?note_id=65a200000000000000000002&restricted=1');
+        const response = await fetch('/api/sns/web/v2/comment/page?note_id=${NOTE}');
+        await response.json();
+        setTimeout(() => history.replaceState({}, '', target), 200);
+      });
+    </script>`, { headers: { "Content-Type": "text/html" } });
+  }
   if (platform === "xhs" && url.pathname === "/search_result/" && url.searchParams.get("keyword") === "relay")
     return new Response("", { status: 302, headers: { Location: origin + "/explore?relay=1" } });
   if (platform === "xhs" && url.pathname === "/explore" && url.searchParams.has("relay")) {
@@ -190,6 +202,17 @@ async function main() {
       }
       assert.ok(redirects.some((item) => item.url.startsWith("http://www.xiaohongshu.com/") && item.mainFrame && !item.prevented));
       assert.equal(insecureRequests.length, 0, "HTTP redirects are upgraded before any plaintext request");
+      const commentStart = messages.length;
+      const commentRun = await api.startTask(context, { kind: "comments", url: `${origin}/explore/${NOTE}?comment-relay=1` });
+      const captures = messages.slice(commentStart).filter(({ channel }) => channel === "collector:capture");
+      assert.equal(commentRun.active, true);
+      assert.equal(captures.length, 1, "First-page comments received before the detail route returns must survive");
+      assert.equal(captures[0].payload.runId, commentRun.runId);
+      assert.equal(captures[0].payload.comments[0].nickname, label);
+      assert.equal(new URL(captures[0].payload.pageUrl).pathname, `/explore/${NOTE}`);
+      assert.equal(context.capture.pendingStartRunId, "");
+      await contents.executeJavaScript("history.pushState({}, '', '/explore/65a200000000000000000002')");
+      await waitFor(() => !context.capture.active);
       const relayStart = messages.length;
       const requestStart = requests.length;
       const relay = await api.startTask(context, { kind: "notes", url: origin + "/search_result/?keyword=relay", target: 100 });

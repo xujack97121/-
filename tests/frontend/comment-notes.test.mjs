@@ -8,6 +8,15 @@ import {
 const signedLink = "https://www.xiaohongshu.com/explore/note-a?xsec_token=keep-me";
 assert.equal(commentNoteLink(signedLink), signedLink);
 assert.equal(commentNoteId({ id: "csv-1", link: signedLink }), "note-a");
+const noteId = "65a200000000000000000001";
+for (const path of ["search_result", "user/profile/65a200000000000000000002"]) {
+  const link = `https://www.xiaohongshu.com/${path}/${noteId}?xsec_token=fixture`;
+  assert.equal(commentNoteLink(link), link);
+  assert.equal(commentNoteId({ link }), noteId);
+}
+assert.equal(commentNoteLink(`https://www.xiaohongshu.com/search_result/?keyword=${noteId}`), "");
+assert.equal(commentNoteLink(`https://www.xiaohongshu.com/user/profile/${noteId}`), "");
+assert.equal(commentNoteLink(`https://user@www.xiaohongshu.com/search_result/${noteId}`), "");
 for (const link of ["javascript:alert(1)", "https://evil.com/explore/note-a", "https://www.xiaohongshu.com/explore/", "https://www.xiaohongshu.com/explore/a/extra"]) {
   assert.equal(commentNoteLink(link), "");
 }

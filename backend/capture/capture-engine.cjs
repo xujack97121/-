@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-const { COMMENT_DOM_CAPTURE_SCRIPT, COMMENT_SCROLL_SCRIPT } = require("./comment-dom-capture.cjs");
+const { COMMENT_DOM_CAPTURE_SCRIPT, COMMENT_SCROLL_SCRIPT, NOTE_PAGE_STATE_SCRIPT } = require("./comment-dom-capture.cjs");
 const {
   discardPendingResponsesForRun,
   isActiveCaptureRun,
@@ -8,8 +8,8 @@ const {
   selectCommentMetricUpdates,
 } = require("./capture-lifecycle.cjs");
 const { normalizeCapture, normalizeDomComments } = require("./normalizer.cjs");
-const { XHS_PAGE_TOOLS, SearchNavigationError, openXhsSearch } = require("../platform/xhs-search.cjs");
-const { platformNavigationUrl, isXhsCapturePage, xhsResponseScope, douyinVideoId, douyinVideoUrl, douyinResponseScope } = require("../platform/content-platforms.cjs");
+const { XHS_PAGE_TOOLS, XhsNavigationError, isNoteTransition, openXhsPage } = require("../platform/xhs-search.cjs");
+const { platformNavigationUrl, xhsNoteId, isXhsCapturePage, xhsResponseScope, douyinVideoId, douyinVideoUrl, douyinResponseScope } = require("../platform/content-platforms.cjs");
 const { normalizeDouyinCapture, isDouyinCapturePage, DOUYIN_PAGE_STATE_SCRIPT, DOUYIN_COMMENT_SCROLL_SCRIPT, DOUYIN_AUTO_SCROLL_INTERVAL_MS, DOUYIN_MAX_AUTO_SCROLL_STEPS } = require("./douyin-capture.cjs");
 const { extractMainComments } = require('../operations/direct-message-service.cjs');
 const dmPage = require('../operations/direct-message-page.cjs');
@@ -23,6 +23,39 @@ function isCollectableApi(rawUrl) {
       && url.pathname.includes("/api/");
   } catch {
     return false;
+  }
+}
+
+function isXhsResponsePage(url, state) {
+  // The app can request the first page before updating the address of the note overlay.
+  if (!state.openingComments) return isXhsCapturePage(url, state);
+  return state.documentVersion > 0 && (isXhsCapturePage(url, state) || isNoteTransition(url));
+}
+
+function isEmptyCommentPage(rawUrl, json) {
+  if (json?.success === false || (json?.code != null && json.code !== 0)) return false;
+  if (json?.success !== true && json?.code !== 0) return false;
+  const page = json.data;
+  if (!Array.isArray(page?.comments) || page.comments.length || (page.has_more ?? page.hasMore) !== false) return false;
+  const url = new URL(rawUrl);
+  return /\/comment\/page\/?$/.test(url.pathname) && !url.searchParams.get("cursor") && !url.searchParams.has("root_comment_id");
+}
+
+async function inspectNote(contents, signal) {
+  if (signal.aborted) return null;
+  let timer;
+  let cancel;
+  try {
+    const timeout = new Promise(resolve => {
+      cancel = () => resolve(null);
+      signal.addEventListener("abort", cancel, { once: true });
+      timer = setTimeout(cancel, 1200);
+    });
+    return await Promise.race([contents.executeJavaScript(NOTE_PAGE_STATE_SCRIPT), timeout]);
+  } catch { return null; }
+  finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
   }
 }
 
@@ -47,7 +80,10 @@ function makeCaptureState() {
     autoScrollSteps: 0,
     noteId: "",
     pendingStartRunId: "",
-    searchNavigation: null,
+    pageNavigation: null,
+    documentVersion: 0,
+    openingComments: null,
+    emptyCommentPage: false,
     targetUrl: "",
     navigationStarted: false,
     error: "",
@@ -61,14 +97,15 @@ function captureCount(context) {
   return context.capture.kind === "comments" ? context.capture.seenComments.size : context.capture.seen.size;
 }
 
-function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers }) {
+function createCaptureEngine({ sendStatus, sendToRenderer, timers }) {
   const { setTimeout, setInterval, clearTimeout, clearInterval } = timers;
 
   function stopAutoScroll(context, reason = "已停止", phase = "stopped") {
     const state = context.capture;
     const stoppedRunId = state.runId;
-    const startupFailed = phase === "error" && state.kind === "notes" && Boolean(state.pendingStartRunId);
-    state.searchNavigation?.abort();
+    const startupFailed = phase === "error" && Boolean(state.pendingStartRunId) && (state.kind === "notes" || Boolean(state.openingComments));
+    state.pageNavigation?.abort();
+    state.openingComments = null;
     if (state.scrollTimer) clearInterval(state.scrollTimer);
     if (state.startTimer) clearTimeout(state.startTimer);
     state.scrollTimer = undefined;
@@ -150,6 +187,18 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
       if (state.kind === "comments") {
         await harvestVisibleComments(context, runId);
         if (!isActiveCaptureRun(context.capture, runId)) return;
+        if (!captureCount(context)) {
+          if (result?.empty || state.emptyCommentPage) {
+            stopAutoScroll(context, "这篇笔记当前暂无公开评论", "empty");
+            return;
+          }
+          if (result?.waiting) {
+            state.stalls++;
+            if (state.stalls === 2) sendStatus(context, "collecting", "已打开目标笔记，正在等待评论加载。可在左侧点「评论」打开评论区。");
+            if (state.stalls >= 15) stopAutoScroll(context, "尚未读取到评论，请在左侧确认评论区已打开后重新采集");
+            return;
+          }
+        }
       }
       state.stalls = !result?.expanded && result?.atBottom && !result?.moved ? state.stalls + 1 : 0;
       if (state.stalls >= 6) stopAutoScroll(context, `页面已到底，共采集 ${captureCount(context)} 条`);
@@ -171,9 +220,66 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
     if (!isActiveCaptureRun(context.capture, runId)) return;
     state.scrollTimer = setInterval(() => scrollOneStep(context, runId), context.platform === "douyin" ? DOUYIN_AUTO_SCROLL_INTERVAL_MS : 1400);
     const message = state.kind === "comments"
-      ? state.purpose === "direct-message" ? "正在采集主评论用户，不展开楼中楼回复" : "真实页面已加载，正在读取已显示评论、展开回复并监听分页响应"
+      ? state.purpose === "direct-message" ? "正在采集主评论用户，不展开楼中楼回复" : "已打开目标笔记，正在读取评论和回复…"
       : "真实页面已加载，正在监听页面响应并滚动采集";
     sendStatus(context, "collecting", context.platform === "douyin" ? "请在左侧打开评论区，正在监听目标视频的公开评论" : message, { collected: captureCount(context), target: state.target });
+  }
+
+  async function openCommentPage(contents, state, refresh) {
+    const signal = state.pageNavigation.signal;
+    const matchesNote = current => isXhsCapturePage(current, state);
+    const onDocument = () => {
+      state.documentVersion++;
+      state.openingComments.clear();
+      state.emptyCommentPage = false;
+    };
+    state.openingComments = new Map();
+    // A retry after a failed navigation can already be on the correct, rendered note.
+    if (!refresh && matchesNote(contents.getURL()) && !contents.isLoadingMainFrame?.()) {
+      onDocument();
+      const page = await inspectNote(contents, signal);
+      if (signal.aborted) return;
+      if (page?.blocked) throw new XhsNavigationError(page.blocked);
+      if (page?.visible && matchesNote(contents.getURL())) return;
+    }
+    const checkNote = async () => {
+      const page = await inspectNote(contents, signal);
+      return { blocked: page?.blocked, ready: page?.visible || state.openingComments?.size > 0 || state.emptyCommentPage };
+    };
+    await openXhsPage(contents, state.targetUrl, { signal, matchesNote, onDocument, checkNote });
+  }
+
+  async function openCapturePage(context, state, refresh) {
+    const contents = context.view.webContents;
+    const { runId, kind, targetUrl } = state;
+    state.pageNavigation = new AbortController();
+    try {
+      if (kind === "comments") await openCommentPage(contents, state, refresh);
+      else await openXhsPage(contents, targetUrl, { signal: state.pageNavigation.signal });
+    } finally { state.pageNavigation = null; }
+    if (!isActiveCaptureRun(context.capture, runId) || context.disposed) return;
+    if (!isXhsCapturePage(contents.getURL(), state)) {
+      throw new XhsNavigationError(kind === "comments" ? "当前页面与目标笔记不符，请检查笔记链接后重试" : "搜索页面已变化，请重新采集");
+    }
+    state.pendingStartRunId = "";
+    if (kind === "notes") {
+      state.startTimer = setTimeout(() => startAutoScroll(context, runId), 700);
+      return;
+    }
+    const pending = state.openingComments;
+    state.openingComments = null;
+    if (pending.size) {
+      const page = new URL(contents.getURL());
+      const pageUrl = page.origin + page.pathname;
+      publishCapturePayload(context, {
+        accountId: context.id, platform: "xhs", runId, kind, url: pageUrl, pageUrl,
+        capturedAt: Date.now(), source: "network-response", notes: [], comments: [...pending.values()],
+      }, runId);
+    } else if (state.emptyCommentPage) {
+      stopAutoScroll(context, "这篇笔记当前暂无公开评论", "empty");
+      return;
+    }
+    startAutoScroll(context, runId);
   }
 
   async function startTask(context, task, internal = {}) {
@@ -185,12 +291,15 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
     if (!navigationUrl) throw new Error("链接平台与当前账号不匹配，或链接包含不安全的协议、端口或凭据");
     const url = context.platform === "douyin" ? douyinVideoUrl(navigationUrl) : navigationUrl;
     if (context.platform === "douyin" && (kind !== "comments" || !url)) throw new Error("抖音账号仅支持完整公开视频链接的评论采集");
+    const noteId = context.platform === "douyin" ? douyinVideoId(url) : xhsNoteId(url);
+    const comments = context.platform === "xhs" && kind === "comments" && !internal.directMessage;
+    if (comments && !noteId) throw new Error("请输入包含笔记 ID 的完整小红书笔记链接");
     stopAutoScroll(context);
     const runId = randomUUID();
-    const state = { ...makeCaptureState(), active: true, runId, kind, target, targetUrl: url, noteId: context.platform === "douyin" ? douyinVideoId(url) : noteIdFromUrl(url), pendingStartRunId: runId };
+    const state = { ...makeCaptureState(), active: true, runId, kind, target, targetUrl: url, noteId, pendingStartRunId: runId };
     if (internal.directMessage) Object.assign(state, { purpose: "direct-message", dmRows: new Map(), dmAuthorId: "", dmAuthorConflict: false });
     context.capture = state;
-    sendStatus(context, "loading", `正在打开真实${context.platform === "douyin" ? "抖音视频" : "小红书"}页面…`, {
+    sendStatus(context, "loading", comments ? "正在打开并核对目标笔记…" : `正在打开真实${context.platform === "douyin" ? "抖音视频" : "小红书"}页面…`, {
       collected: 0, target,
       ...(kind === "notes" ? { keyword: new URL(url).searchParams.get("keyword") || "" } : {}),
     });
@@ -200,24 +309,15 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
       listening = true;
       if (!isActiveCaptureRun(context.capture, runId) || context.disposed) throw new Error("该采集任务已取消或被新任务替换");
       state.navigationStarted = true;
-      const contents = context.view.webContents;
-      if (context.platform === "xhs" && kind === "notes" && /^\/search_result\/?$/.test(new URL(url).pathname)) {
-        state.searchNavigation = new AbortController();
-        try {
-          await openXhsSearch(contents, url, { signal: state.searchNavigation.signal });
-        } finally { state.searchNavigation = null; }
-        if (isActiveCaptureRun(context.capture, runId) && !context.disposed) {
-          if (!isXhsCapturePage(contents.getURL(), state)) throw new SearchNavigationError("搜索页面已变化，请重新采集");
-          state.pendingStartRunId = "";
-          state.startTimer = setTimeout(() => startAutoScroll(context, runId), 700);
-        }
-      } else await contents.loadURL(url);
+      const search = context.platform === "xhs" && kind === "notes" && /^\/search_result\/?$/.test(new URL(url).pathname);
+      if (search || comments) await openCapturePage(context, state, task.refresh === true);
+      else await context.view.webContents.loadURL(url);
       if (state.error) throw new Error(state.error);
       if (context.capture !== state || context.disposed) throw new Error("该采集任务已取消或被新任务替换");
     } catch (error) {
       const replaced = context.capture !== state || context.disposed || !state.active && !state.error;
       const message = state.error || (replaced ? "该采集任务已取消或被新任务替换"
-        : error instanceof SearchNavigationError ? error.message : /ERR_TOO_MANY_REDIRECTS/.test(error?.code || "")
+        : error instanceof XhsNavigationError ? error.message : /ERR_TOO_MANY_REDIRECTS/.test(error?.code || "")
         ? "平台页面反复重定向，采集已停止；请在左侧检查登录或验证状态后重试"
         : /^ERR_[A-Z_]+$/.test(error?.code || "")
           ? `页面加载失败（${error.code}），采集已停止；请检查网络或左侧页面后重试`
@@ -232,6 +332,14 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
   function publishCapturePayload(context, payload, runId) {
     const state = context.capture;
     if (!isActiveCaptureRun(state, runId)) return 0;
+    if (state.openingComments) {
+      for (const row of payload.comments) {
+        if (row.noteId !== state.noteId) continue;
+        if (state.openingComments.size >= state.target) break;
+        state.openingComments.set(row.id, row);
+      }
+      return 0;
+    }
     if (context.platform === "xhs" && state.targetUrl && !isXhsCapturePage(context.view.webContents.getURL(), state)) return 0;
     const commentsMode = state.kind === "comments";
     if (context.platform === "douyin") {
@@ -260,6 +368,7 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
     }) : selected.rows;
     if (!publishedRows.length) return 0;
     if (commentsMode) {
+      if (selected.rows.length) state.stalls = 0;
       for (const row of selected.rows) {
         if (row?.id) state.seen.add(row.id);
       }
@@ -285,7 +394,8 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
       if (context.disposed || context.view.webContents.isDestroyed() || !isActiveCaptureRun(context.capture, meta?.runId)) return;
       const result = await context.view.webContents.debugger.sendCommand("Network.getResponseBody", { requestId });
       if (context.disposed || context.view.webContents.isDestroyed() || !isActiveCaptureRun(context.capture, meta?.runId)) return;
-      if (context.platform === "xhs" && meta.kind === "notes" && !isXhsCapturePage(context.view.webContents.getURL(), context.capture)) return;
+      if (context.platform === "xhs" && (meta.documentVersion !== context.capture.documentVersion
+        || !isXhsResponsePage(context.view.webContents.getURL(), context.capture))) return;
       const body = result.base64Encoded ? Buffer.from(result.body, "base64").toString("utf8") : result.body;
       if (!body || Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) return;
       const json = JSON.parse(body);
@@ -296,6 +406,9 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
       if (context.capture.purpose === "direct-message") {
         ingestDirectMessageRows(context, extractMainComments(meta.url, json, context.capture.noteId), meta.runId);
         return;
+      }
+      if (context.platform === "xhs" && meta.kind === "comments" && isEmptyCommentPage(meta.url, json)) {
+        context.capture.emptyCommentPage = true;
       }
       const normalized = context.platform === "douyin"
         ? normalizeDouyinCapture(meta.url, json, meta.noteId, context.capture.seen)
@@ -384,13 +497,14 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
         const state = context.capture;
         const relevant = state.active && state.navigationStarted && state.runId && (context.platform === "douyin"
           ? isDouyinCapturePage(contents.getURL(), state.noteId) && douyinResponseScope(params.request?.url, state.noteId, state.seen)
-          : xhsResponseScope(params.request?.url, state, state.seen) && isXhsCapturePage(contents.getURL(), state)
+          : xhsResponseScope(params.request?.url, state, state.seen) && isXhsResponsePage(contents.getURL(), state)
             && (state.kind !== "notes" || !params.documentURL || isXhsCapturePage(params.documentURL, state)));
-        if (relevant) context.requestRuns.set(params.requestId, { runId: state.runId });
+        if (relevant) context.requestRuns.set(params.requestId, { runId: state.runId, documentVersion: state.documentVersion });
       }
       if (method === "Network.responseReceived") {
         const state = context.capture;
-        if (!state.active || !state.runId || context.requestRuns.get(params.requestId)?.runId !== state.runId) return;
+        const request = context.requestRuns.get(params.requestId);
+        if (!state.active || !state.runId || request?.runId !== state.runId || request.documentVersion !== state.documentVersion) return;
         if (context.platform === "douyin") {
           if (!douyinResponseScope(params.response?.url, state.noteId, state.seen)
             || !isDouyinCapturePage(contents.getURL(), state.noteId)) return;
@@ -400,7 +514,7 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
           }
         } else {
           if (!isCollectableApi(params.response?.url) || !xhsResponseScope(params.response?.url, state, state.seen)
-            || state.targetUrl && !isXhsCapturePage(contents.getURL(), state)) return;
+            || !isXhsResponsePage(contents.getURL(), state)) return;
           if ([401, 403, 429].includes(params.response?.status)) {
             stopAutoScroll(context, "小红书限制了本次数据请求，采集已停止；请在左侧检查登录、验证或访问限制", "error");
             return;
@@ -411,6 +525,7 @@ function createCaptureEngine({ sendStatus, sendToRenderer, noteIdFromUrl, timers
           mimeType: params.response.mimeType || "",
           pageUrl: contents.getURL(),
           runId: state.runId,
+          documentVersion: state.documentVersion,
           kind: state.kind,
           noteId: state.noteId,
         });

@@ -58,6 +58,8 @@ async function run() {
   assert.equal((await titles()).length, legacy.notes.length, '采集数量不截断旧版历史记录');
   const covers = new Map([32, 48].map(size => [`/${size}.png`, fs.readFileSync(path.join(__dirname, `../../frontend/public/assets/app-icon-${size}.png`))]));
   let commentRequests = 0;
+  let noteLoads = 0;
+  const emptyId = '65a299999999999999999999';
   account.session.protocol.handle('https', request => {
     const url = new URL(request.url);
     if (url.hostname === 'fixture.xhscdn.com') return new Response(covers.get(url.pathname), { headers: { 'Content-Type': 'image/png' } });
@@ -66,7 +68,11 @@ async function run() {
       return Response.json({ data: { items: results(params.get('keyword'), Number(params.get('start')), Number(params.get('count'))) } });
     }
     if (url.pathname.startsWith('/explore/')) {
+      noteLoads++;
       const noteId = url.pathname.split('/').pop();
+      if (noteLoads === 1) {
+        return new Response('', { status: 302, headers: { Location: url.origin + '/explore' + url.search + '&open=' + noteId } });
+      }
       const html = `<main style="height:6000px">推荐页</main>
         <div id="noteContainer" style="position:fixed;top:10px">
           <div class="comments-container" style="overflow-y:auto;height:180px;width:320px">
@@ -76,7 +82,32 @@ async function run() {
         <script>fetch('/api/sns/web/v2/comment/page?note_id=${noteId}')</script>`;
       return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
     }
+    if (url.pathname === '/explore' && url.searchParams.has('open')) {
+      const html = `<main style="height:6000px">推荐页</main>
+        <div id="noteContainer" style="position:fixed;top:10px;display:none">
+          <div class="note-scroller" style="overflow-y:auto;height:180px;width:320px">
+            <div class="note-content" style="height:900px">笔记正文</div>
+          </div>
+        </div>
+        <script>
+          const target = new URL(location.href);
+          const id = target.searchParams.get('open');
+          target.pathname = '/explore/' + id;
+          target.searchParams.delete('open');
+          addEventListener('load', () => setTimeout(() => {
+            history.replaceState({}, '', target.href);
+            document.querySelector('#noteContainer').style.display = 'block';
+            const body = document.querySelector('.note-scroller');
+            body.addEventListener('scroll', () => {
+              body.insertAdjacentHTML('beforeend', '<div class="comments-container">评论列表</div>');
+              fetch('/api/sns/web/v2/comment/page?note_id=' + id);
+            }, { once: true });
+          }, 150));
+        </script>`;
+      return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    }
     if (url.pathname === '/api/sns/web/v2/comment/page') {
+      if (url.searchParams.get('note_id') === emptyId) return Response.json({ success: true, data: { comments: [], has_more: false } });
       commentRequests++;
       return Response.json({ data: { comments: [{
         id: 'root', content: '这款沙发多宽？', user_info: { nickname: '顾客', user_id: '123456789012' },
@@ -191,6 +222,9 @@ async function run() {
   const note = results('家具', 2, 1)[0];
   await click('[aria-label="采集评论：客厅里的小沙发"]');
   const stop = '[aria-label="停止评论采集"]';
+  await waitFor(() => new URL(account.getURL()).pathname === '/explore/' + note.id, '推荐页跳转至笔记详情');
+  assert.equal(await evaluate('collectorDesktop.accounts.list().then(result => result.accounts[0].capture.active)'), true,
+    await evaluate(`document.querySelector('.comment-capture-status')?.textContent`));
   await waitFor(() => evaluate(`document.querySelector('.panel-route:not([hidden]) .comment-card-count strong')?.textContent === '2'`), '从笔记卡片开始采集主评论和回复');
   assert.equal(new URL(account.getURL()).pathname, '/explore/' + note.id);
   assert.equal(new URL(account.getURL()).searchParams.get('xsec_token'), note.xsec_token);
@@ -200,12 +234,13 @@ async function run() {
     [note.id, '顾客', '1234••••012', '这款沙发多宽？'],
     [note.id, '店主', '9876••••098', '一米六'],
   ]);
-  await waitFor(() => account.executeJavaScript(`document.querySelector('.comments-container').scrollTop > 0`), '滚动评论区');
+  assert.ok(await account.executeJavaScript(`document.querySelector('.note-scroller').scrollTop > 0`), '在窄窗口中滚动正文加载下方的评论区');
   assert.equal(await account.executeJavaScript('scrollY'), 0, '不滚动底下的推荐页');
   await click(stop);
   await waitFor(() => evaluate(`!document.querySelector('${stop}')`), '停止评论采集');
   await click('.comment-card-actions button:last-child');
   await waitFor(() => evaluate(`${storage}.comments[0].likes === 2`), '重新采集刷新评论点赞数');
+  await waitFor(() => account.executeJavaScript(`document.querySelector('.comments-container').scrollTop > 0`), '滚动独立的评论区');
   await account.executeJavaScript(`document.body.insertAdjacentHTML('afterbegin', '<div class="login-modal">请登录</div>')`);
   await waitFor(() => evaluate(`document.querySelector('.comment-capture-status')?.textContent.includes('完成登录')`), '遇到登录提示停止并说明原因');
   await waitFor(() => evaluate(`${storage}.commentTasks[0].status === '采集失败'`), '登录受限后正确保存状态');
@@ -213,6 +248,42 @@ async function run() {
   assert.equal(await evaluate(`${storage}.comments.length`), 2, '重复采集保留已有评论并去重');
   assert.equal(await evaluate(`${storage}.commentTasks.length`), 1, '同一篇笔记复用卡片');
   console.log('PASS: Electron note card to comment capture, replies, stop, retry, deduplication and storage');
+
+  const visibleId = '65a288888888888888888888';
+  const visibleUrl = 'https://www.xiaohongshu.com/explore/' + visibleId;
+  await account.executeJavaScript(`(() => {
+    history.replaceState({}, '', '/search_result/${visibleId}');
+    document.body.innerHTML = '<div id="noteContainer"><div class="comments-container"><div class="comment-item"><a href="/user/profile/123456789012">顾客</a><div class="content">有其他尺寸吗？</div></div></div></div>';
+  })()`);
+  const before = noteLoads;
+  await fill('#comment-note-link', visibleUrl);
+  await click('.comment-add-form button');
+  await waitFor(() => evaluate(`${storage}.comments.some(row => row.noteId === '${visibleId}' && row.content === '有其他尺寸吗？')`), '在已打开的目标笔记直接读取可见评论');
+  assert.equal(noteLoads, before, '已打开目标笔记时保留左侧现场');
+  await click(stop);
+  await waitFor(() => evaluate(`!document.querySelector('${stop}')`), '停止读取当前笔记');
+  const foldedId = '65a277777777777777777777';
+  await account.executeJavaScript(`(() => {
+    history.replaceState({}, '', '/explore/${foldedId}');
+    document.body.innerHTML = '<div id="noteContainer" style="position:fixed"><div class="note-content">正文</div><div class="engage-bar"><button class="like-wrapper">7</button><button class="chat-wrapper">评论</button></div></div>';
+    window.clicks = [];
+    document.querySelector('.engage-bar').onclick = event => {
+      window.clicks.push(event.target.className);
+      if (event.target.className === 'chat-wrapper') document.querySelector('#noteContainer').insertAdjacentHTML('beforeend', '<div class="comments-container"><div class="empty">还没有评论</div></div>');
+    };
+  })()`);
+  await fill('#comment-note-link', 'https://www.xiaohongshu.com/search_result/' + foldedId);
+  await click('.comment-add-form button');
+  await waitFor(() => evaluate(`${storage}.commentTasks.some(task => task.id === '${foldedId}' && task.status === '暂无评论')`), '打开收起的评论区并识别页面的空提示');
+  assert.deepEqual(await account.executeJavaScript('window.clicks'), ['chat-wrapper'], '只点一次笔记评论入口');
+  assert.equal(noteLoads, before);
+  await fill('#comment-note-link', 'https://www.xiaohongshu.com/explore/' + emptyId);
+  await click('.comment-add-form button');
+  await waitFor(() => evaluate(`document.querySelector('.comment-capture-status')?.textContent.includes('暂无公开评论')`), '空评论与加载失败分开提示');
+  await waitFor(() => evaluate(`${storage}.commentTasks.some(task => task.id === '${emptyId}' && task.status === '暂无评论')`), '记录已核对的空评论状态');
+  assert.equal(await evaluate(`!!document.querySelector('${stop}')`), false);
+  assert.equal(await evaluate(`${storage}.comments.length`), 3, '空结果保留其他笔记评论');
+  console.log('PASS: feed transition, lazy note scroller, already-open note and confirmed empty comment page');
 }
 
 require('../../backend/main.cjs');

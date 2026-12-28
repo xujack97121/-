@@ -27,6 +27,16 @@ function Distribution({ title, rows, total, empty, tone = "" }) {
   </section>;
 }
 
+function hasCommentResult(group) {
+  return group.comments.length > 0 || group.task?.status === "暂无评论";
+}
+
+function commentPlaceholder(group, pending) {
+  if (group.comments.length) return "没有符合筛选条件的评论";
+  if (pending) return "正在等待评论返回…";
+  return group.task?.status === "暂无评论" ? "笔记当前暂无公开评论" : "暂无已采集评论";
+}
+
 function CommentDetails({ accountId, group, filters, onClose, onStart, onStop, collecting, starting, busy, onExport, onConfigure, active, settingsRevision }) {
   const entity = group.platform === "douyin" ? "视频" : "笔记";
   const [page, setPage] = useState(1);
@@ -64,7 +74,7 @@ function CommentDetails({ accountId, group, filters, onClose, onStart, onStop, c
           <p>{row.content || "（无文本内容）"}</p>
           <footer><time>{row.time || "时间未知"}</time>{row.authorId && <span title={row.authorId}>UID {row.authorId}</span>}{row.likes != null && <span>点赞 {row.likes}</span>}{row.replyCount != null && <span>回复 {row.replyCount}</span>}</footer>
         </li>)}</ol>
-        {!rows.length && <div className="comment-empty">{group.comments.length ? "没有符合筛选条件的评论" : collecting || starting ? "正在等待评论返回…" : "暂无已采集评论"}</div>}
+        {!rows.length && <div className="comment-empty">{commentPlaceholder(group, collecting || starting)}</div>}
         {pages > 1 && <div className="comment-pagination">
           <button className="icon-button" type="button" aria-label="上一页评论" title="上一页" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}><IconChevronLeft size={16} /></button>
           <span>{currentPage} / {pages}</span>
@@ -75,7 +85,7 @@ function CommentDetails({ accountId, group, filters, onClose, onStart, onStop, c
     <footer className="comment-details-actions">
       <span role="status">{starting ? "正在打开" : collecting ? "采集中" : group.task?.status || "已采集"}</span>
       {collecting ? <button className="button" type="button" onClick={onStop}><IconPlayerStop size={15} />停止采集</button>
-        : <button className="button primary" type="button" disabled={starting || busy || !group.link} title={`重新打开${entity}采集，保留已有评论并去重`} onClick={() => onStart(group)}><IconRefresh size={15} />{starting ? "正在打开" : group.comments.length ? "重新采集" : "采集评论"}</button>}
+        : <button className="button primary" type="button" disabled={starting || busy || !group.link} title={`重新打开${entity}采集，保留已有评论并去重`} onClick={() => onStart(group)}><IconRefresh size={15} />{starting ? "正在打开" : hasCommentResult(group) ? "重新采集" : "采集评论"}</button>}
     </footer>
   </aside>;
 }
@@ -95,8 +105,8 @@ export function CommentsPanel({ accountId, accountName, data, state, setState, t
   const groups = useMemo(() => groupCommentNotes(data.notes, data.comments, tasks, data.platform), [data.notes, data.comments, tasks, data.platform]);
   const selected = groups.find((group) => group.id === state.selectedNoteId);
   const rows = useMemo(() => filterNoteComments(data.comments, state), [data.comments, state]);
-  const collectedCount = groups.filter((group) => group.comments.length > 0).length;
-  const visible = groups.filter((group) => scope === "all" || (scope === "collected" ? group.comments.length > 0 : !group.comments.length));
+  const collectedCount = groups.filter(hasCommentResult).length;
+  const visible = groups.filter((group) => scope === "all" || hasCommentResult(group) === (scope === "collected"));
   const close = () => {
     setState({ selectedNoteId: "" });
     requestAnimationFrame(() => {
@@ -152,19 +162,22 @@ export function CommentsPanel({ accountId, accountName, data, state, setState, t
       <div ref={listRef} tabIndex={-1} className="comment-card-scroll" aria-label={`${entity}评论卡片`}>
         <div className="comment-note-grid">{visible.map((group) => {
           const collecting = activeNoteId === group.id;
+          const opening = starting === group.id;
+          const status = group.task?.status;
+          const label = opening ? "正在打开" : collecting ? "采集中" : /失败/.test(status) ? status : group.comments.length ? "已采集" : status || "待采集";
           return <article key={group.id} className={`comment-note-card ${selected?.id === group.id ? "is-selected" : ""}`}>
             <button className="comment-card-open" type="button" aria-label={`查看评论分析：${group.title}`} aria-pressed={selected?.id === group.id} onClick={(event) => {
               openerRef.current = event.currentTarget;
               onOpen(group);
             }}>
-              <span className="comment-card-status"><IconMessageCircle size={17} /><span>{collecting ? "采集中" : /失败/.test(group.task?.status || "") ? group.task.status : group.comments.length ? "已采集" : group.task?.status || "待采集"}</span><IconChevronRight size={16} /></span>
+              <span className="comment-card-status"><IconMessageCircle size={17} /><span>{label}</span><IconChevronRight size={16} /></span>
               <h3>{group.title}</h3><p className="comment-card-author">{group.author}</p>
               <div className="comment-card-count"><strong>{group.comments.length.toLocaleString()}</strong><span>条评论</span></div>
-              <p className="comment-card-excerpt">{group.comments[0]?.content || (collecting ? "等待评论返回…" : "暂无已采集评论")}</p>
+              <p className="comment-card-excerpt">{group.comments[0]?.content || commentPlaceholder(group, opening || collecting)}</p>
             </button>
             <footer className="comment-card-actions">
               <button className="button quiet compact comment-card-delete" type="button" title={collecting || starting ? "请先停止采集再删除" : "删除卡片及其全部本地评论"} aria-label={`删除卡片：${group.title}`} disabled={collecting || Boolean(starting) || deleting} onClick={() => remove(group)}><IconTrash size={14} />删除</button>
-              <button className="button quiet compact" type="button" title={`重新打开${entity}采集，保留已有评论并去重`} disabled={collecting || Boolean(starting) || deleting || !group.link} onClick={() => onStart(group)}><IconRefresh size={14} />{starting === group.id ? "正在打开" : collecting ? "采集中" : group.comments.length ? "重新采集" : "采集评论"}</button>
+              <button className="button quiet compact" type="button" title={`重新打开${entity}采集，保留已有评论并去重`} disabled={collecting || Boolean(starting) || deleting || !group.link} onClick={() => onStart(group)}><IconRefresh size={14} />{opening ? "正在打开" : collecting ? "采集中" : hasCommentResult(group) ? "重新采集" : "采集评论"}</button>
             </footer>
           </article>;
         })}</div>

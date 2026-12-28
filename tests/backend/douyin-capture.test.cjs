@@ -396,6 +396,66 @@ test("XHS login, verification, access limits and a wrong keyword report distinct
   }
 });
 
+test("XHS comment startup discards early results on stop and cannot restart after a late route change", async () => {
+  const h = harness("xhs");
+  h.wireBrowserEvents(h.context);
+  const origin = "https://www.xiaohongshu.com";
+  const noteId = "65a200000000000000000001";
+  const url = origin + "/explore/" + noteId;
+  h.contents.loadURL = async () => {
+    h.setUrl(origin + "/explore");
+    h.contents.emit("did-navigate", {}, h.contents.getURL(), 200);
+    h.contents.emit("dom-ready");
+    h.contents.emit("did-finish-load");
+  };
+  const pending = h.startTask(h.context, { kind: "comments", url });
+  await new Promise(resolve => setImmediate(resolve));
+  const { runId } = h.context.capture;
+  assert.ok(h.context.capture.pendingStartRunId);
+  assert.equal(h.context.capture.startTimer, undefined);
+  h.publishCapturePayload(h.context, { comments: [{ id: "early", noteId, content: "early" }] }, runId);
+  assert.equal(h.context.capture.seenComments.size, 0);
+  h.stopAutoScroll(h.context);
+  assert.equal((await pending).active, false);
+  h.setUrl(url);
+  h.contents.emit("did-navigate-in-page", { url, isMainFrame: true });
+  h.contents.emit("did-finish-load");
+  assert.equal(h.contents.listenerCount("dom-ready"), 0);
+  assert.equal(h.context.capture.startTimer, undefined);
+  assert.equal(h.context.capture.scrollTimer, undefined);
+  assert.ok(!h.messages.some(({ channel, payload }) => channel === "collector:capture" || payload.phase === "error"));
+});
+
+test("XHS comment startup distinguishes an inaccessible note, verification, login, wrong note and stalled transition", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const origin = "https://www.xiaohongshu.com";
+  const url = origin + "/explore/65a200000000000000000001?xsec_token=fixture-private";
+  for (const [path, status, expected] of [
+    ["/404", 200, /无法访问/], ["/captcha", 200, /验证/], ["/login", 200, /登录/],
+    ["/explore/65a200000000000000000002", 200, /目标笔记不符/], ["/explore", 429, /限制/], ["/explore", 200, /未完成笔记跳转/],
+    ["/search_result/", 200, /要求验证/],
+  ]) {
+    const h = harness("xhs");
+    h.wireBrowserEvents(h.context);
+    if (path === "/search_result/") h.contents.executeJavaScript = async () => ({ blocked: "小红书要求验证" });
+    h.contents.loadURL = async () => {
+      h.setUrl(origin + path + "?from=fixture-private");
+      h.contents.emit("did-navigate", {}, h.contents.getURL(), status);
+      h.contents.emit("did-finish-load");
+    };
+    const failed = assert.rejects(h.startTask(h.context, { kind: "comments", url }), expected);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(11000);
+    await failed;
+    const errors = h.messages.filter(({ payload }) => payload.phase === "error");
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].payload.startupFailed, true);
+    assert.doesNotMatch(errors[0].payload.message, /fixture-private/);
+    assert.equal(h.context.capture.active, false);
+    assert.equal(h.contents.listenerCount("dom-ready"), 0);
+  }
+});
+
 test("failure to attach the listener cannot start an unobserved capture", async () => {
   const h = harness("xhs");
   let navigated = false;

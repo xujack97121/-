@@ -909,7 +909,9 @@ export function App() {
     const updateTask = (patch) => setWorkspaceList("commentTasks", (previous) => previous.map((item) => commentNoteId(item) === id ? { ...item, ...patch } : item), accountId);
     try {
       if (data.desktopMode) {
-        const result = await callDesktop("startTask", accountId, { kind: "comments", url: link, target: 1000 });
+        const previous = commentCollectionIndex.get(id);
+        const refresh = Boolean(previous?.count || previous?.status === "暂无评论");
+        const result = await callDesktop("startTask", accountId, { kind: "comments", url: link, target: 1000, refresh });
         // Status events may finish a short run before the navigation promise resolves.
         setWorkspaceList("commentTasks", (previous) => previous.map((item) => commentNoteId(item) === id && item.status === "正在打开"
           ? { ...item, status: result.active === false ? "已停止" : "采集中", runId: result.runId || item.runId } : item), accountId);

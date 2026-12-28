@@ -1,30 +1,25 @@
 import { commentMatchesTimeRange, parseCommentTime } from "./comment-time-filter.js";
 import { douyinVideoId } from "../platforms/content-platforms.js";
 
-export function commentNoteId(note = {}) {
-  const videoId = douyinVideoId(note.link);
-  if (videoId) return videoId;
+function xhsCommentNote(link) {
   try {
-    const url = new URL(note.link || "");
-    if (url.protocol === "https:" && url.hostname === "www.xiaohongshu.com") {
-      const match = url.pathname.match(/^\/(?:explore|discovery\/item)\/([^/]+)\/?$/);
-      if (match) return match[1];
-    }
-  } catch { /* Imported records may only contain an ID. */ }
-  return String(note.id || "");
+    const url = new URL(link);
+    if (url.protocol !== "https:" || url.username || url.password || url.port
+      || !["www.xiaohongshu.com", "xiaohongshu.com"].includes(url.hostname)) return null;
+    const match = url.pathname.match(/^\/(?:explore|discovery\/item)\/([^/]+)\/?$/i)
+      || url.pathname.match(/^\/(?:search_result|user\/profile\/[a-f\d]{24})\/([a-f\d]{24})\/?$/i);
+    return match ? { id: match[1], link: url.href } : null;
+  } catch { return null; }
+}
+
+export function commentNoteId(note = {}) {
+  return douyinVideoId(note.link) || xhsCommentNote(note.link)?.id || String(note.id || "");
 }
 
 export function commentNoteLink(link, platform) {
   const videoId = douyinVideoId(link);
   if (videoId) return platform !== "xhs" ? `https://www.douyin.com/video/${videoId}` : "";
-  if (platform === "douyin") return "";
-  try {
-    const url = new URL(link);
-    return url.protocol === "https:" && !url.username && !url.password && !url.port && url.hostname === "www.xiaohongshu.com"
-      && /^\/(?:explore|discovery\/item)\/[^/]+\/?$/.test(url.pathname) ? url.href : "";
-  } catch {
-    return "";
-  }
+  return platform === "douyin" ? "" : xhsCommentNote(link)?.link || "";
 }
 
 export function buildCommentCollectionIndex(comments = [], tasks = []) {
@@ -50,6 +45,7 @@ export function commentCollectionState(note, index, { starting = "", activeNoteI
   if (id && starting === id) { kind = "opening"; label = "正在打开"; }
   else if (id && activeNoteId === id) { kind = "collecting"; label = "采集中"; }
   else if (count) { kind = "collected"; label = "已采集"; }
+  else if (entry?.status === "暂无评论") { kind = "empty"; label = "暂无评论"; }
   else if (/失败/.test(entry?.status || "")) { kind = "failed"; label = "采集失败"; }
   else if (entry?.status === "已停止") { kind = "stopped"; label = "已停止"; }
   // Persisted running labels are not proof that a desktop task is still active.
@@ -153,6 +149,7 @@ export function updateCommentTaskStatus(tasks, event) {
       loading: "正在打开",
       collecting: "采集中",
       stopped: "已停止",
+      empty: "暂无评论",
       error: "采集失败",
     }[event.phase];
     return status ? { ...task, status, runId: event.runId, collected: event.collected ?? task.collected ?? 0 } : task;

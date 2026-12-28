@@ -1,4 +1,4 @@
-class SearchNavigationError extends Error {}
+class XhsNavigationError extends Error {}
 
 function xhsPageTools() {
   const visible = (element) => {
@@ -45,7 +45,16 @@ function isSearchTransition(rawUrl) {
   } catch { return false; }
 }
 
-function searchError(rawUrl, creatorSearch, status) {
+function isNoteTransition(rawUrl) {
+  if (isSearchTransition(rawUrl)) return true;
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === "https:" && ["www.xiaohongshu.com", "xiaohongshu.com"].includes(url.hostname)
+      && !url.port && !url.username && !url.password && /^\/(?:search_result|user\/profile\/[a-f\d]{24})\/?$/i.test(url.pathname);
+  } catch { return false; }
+}
+
+function navigationError(rawUrl, { creatorSearch, matchesNote }, status) {
   const where = creatorSearch ? "点击「检查任务页面」" : "在左侧网页";
   let location = "";
   try {
@@ -54,27 +63,38 @@ function searchError(rawUrl, creatorSearch, status) {
   } catch {}
   if (status === 401 || /login|passport/i.test(location)) return "小红书要求登录，请" + where + "完成登录后重试";
   if (/captcha|verify|challenge|security|risk/i.test(location)) return "小红书要求验证，请" + where + "完成验证后重试";
-  if (status === 403 || status === 429) return "小红书限制了搜索访问，请稍后重试";
+  if (status === 403 || status === 429) return matchesNote ? "小红书限制了笔记访问，请稍后重试" : "小红书限制了搜索访问，请稍后重试";
+  if (matchesNote) {
+    if (status === 404 || /\/404\b/.test(location)) return "笔记暂时无法访问，请从小红书重新打开笔记并复制完整链接";
+    if (isNoteTransition(rawUrl)) return "小红书未完成笔记跳转，请在左侧打开目标笔记后再点「采集评论」";
+    return "当前页面与目标笔记不符，请检查笔记链接后重试";
+  }
   if (isSearchTransition(rawUrl)) return "未进入指定的搜索页，小红书没有完成跳转。请" + where + "查看提示后重试";
   if (/\/search_result\/?$/.test(location)) return "搜索页与本次关键词或搜索类型不符，请重新搜索";
   return "未进入指定的搜索页，请" + where + "检查当前页面后重试";
 }
 
-function openXhsSearch(contents, target, { signal, creatorSearch = false, timeoutMs = 20000 }) {
+function openXhsPage(contents, target, options) {
+  const { signal, creatorSearch = false, matchesNote, onDocument, checkNote, timeoutMs = 20000 } = options;
   const keyword = new URL(target).searchParams.get("keyword");
+  const matches = matchesNote || (url => isXhsSearchPage(url, keyword, creatorSearch));
+  const transition = matchesNote ? isNoteTransition : isSearchTransition;
+  const page = matchesNote ? "笔记页面" : "搜索页面";
   const previous = contents.getURL();
   return new Promise((resolve, reject) => {
     let committed = false;
     let ready = false;
     let finished = false;
     let transitionTimer;
-    const timeout = setTimeout(() => finish(new SearchNavigationError("小红书搜索页面加载超时，请检查网络后重试")), timeoutMs);
+    let settleTimer;
+    const timeout = setTimeout(() => finish(new XhsNavigationError("小红书" + page + "加载超时，请检查网络后重试")), timeoutMs);
     const cancel = () => finish();
     function finish(error) {
       if (finished) return;
       finished = true;
       clearTimeout(timeout);
       clearTimeout(transitionTimer);
+      clearTimeout(settleTimer);
       contents.removeListener("did-navigate", documentChanged);
       contents.removeListener("did-navigate-in-page", routeChanged);
       contents.removeListener("did-fail-provisional-load", failed);
@@ -83,34 +103,61 @@ function openXhsSearch(contents, target, { signal, creatorSearch = false, timeou
       if (error) reject(error);
       else resolve();
     }
-    function inspect(expired = false) {
+    // Allow the web app to mount the overlay and briefly restore the underlying feed URL.
+    // When the layout is unknown, hand off to the normal comment listener after a bounded wait.
+    function checkDetail(attempt = 0) {
+      const timer = setTimeout(async () => {
+        const detail = await checkNote();
+        if (finished || settleTimer !== timer) return;
+        settleTimer = undefined;
+        if (!matches(contents.getURL())) return inspect();
+        if (detail.blocked) return finish(new XhsNavigationError(detail.blocked));
+        if (detail.ready || attempt >= 5) return finish();
+        checkDetail(attempt + 1);
+      }, attempt ? 500 : 700);
+      settleTimer = timer;
+    }
+    async function inspect(expired = false) {
       if (finished) return;
       const current = contents.getURL();
-      if (isXhsSearchPage(current, keyword, creatorSearch)) {
+      if (matches(current)) {
         clearTimeout(transitionTimer);
         transitionTimer = undefined;
-        if (ready) finish();
+        if (!ready) return;
+        if (!matchesNote) return finish();
+        if (!settleTimer) checkDetail();
         return;
       }
-      if (!expired && (isSearchTransition(current) || current === "about:blank" || !current)) {
-        transitionTimer ??= setTimeout(() => inspect(true), Math.min(3000, timeoutMs));
+      clearTimeout(settleTimer);
+      settleTimer = undefined;
+      if (!expired && (transition(current) || current === "about:blank" || !current)) {
+        transitionTimer ??= setTimeout(() => inspect(true), Math.min(matchesNote ? 10000 : 3000, timeoutMs));
         return;
       }
-      finish(new SearchNavigationError(searchError(current, creatorSearch)));
+      if (expired && matchesNote && transition(current)) {
+        const detail = await checkNote();
+        if (finished) return;
+        if (contents.getURL() !== current) return inspect(true);
+        if (detail.blocked) return finish(new XhsNavigationError(detail.blocked));
+      }
+      finish(new XhsNavigationError(navigationError(current, options)));
     }
     function failed(_event, code, _description, _url, mainFrame) {
-      if (mainFrame && code === -310) finish(new SearchNavigationError("小红书搜索页反复重定向，请检查登录或验证状态后重试"));
+      if (mainFrame && code === -310) finish(new XhsNavigationError("小红书" + page + "反复重定向，请检查登录或验证状态后重试"));
     }
     function documentChanged(event, url, status) {
       const destination = event.url ?? url ?? contents.getURL();
       const code = event.httpResponseCode ?? status;
       if (destination !== contents.getURL()) return;
-      ready = false;
-      if ([401, 403, 429].includes(code)) return finish(new SearchNavigationError(searchError(destination, creatorSearch, code)));
-      if (code >= 400) return finish(new SearchNavigationError("小红书搜索页加载失败（HTTP " + code + "），请稍后重试"));
+      if ([401, 403, 429].includes(code) || (matchesNote && code === 404)) return finish(new XhsNavigationError(navigationError(destination, options, code)));
+      if (code >= 400) return finish(new XhsNavigationError("小红书" + page + "加载失败（HTTP " + code + "），请稍后重试"));
       if (code === -1) return;
-      if (destination === previous && !isSearchTransition(destination) && !isXhsSearchPage(destination, keyword, creatorSearch)) return;
+      if (!committed && destination === previous && !transition(destination) && !matches(destination)) return;
+      ready = false;
+      clearTimeout(settleTimer);
+      settleTimer = undefined;
       committed = true;
+      onDocument?.();
       inspect();
     }
     function routeChanged(event, url, mainFrame) {
@@ -137,11 +184,11 @@ function openXhsSearch(contents, target, { signal, creatorSearch = false, timeou
       contents.loadURL(target).then(loaded, (error) => {
         if (finished) return;
         if (error.code === "ERR_ABORTED") {
-          transitionTimer ??= setTimeout(() => inspect(true), Math.min(3000, timeoutMs));
+          transitionTimer ??= setTimeout(() => inspect(true), Math.min(matchesNote ? 10000 : 3000, timeoutMs));
         } else finish(error);
       });
     } catch (error) { finish(error); }
   });
 }
 
-module.exports = { XHS_PAGE_TOOLS, SearchNavigationError, isXhsSearchPage, isSearchTransition, openXhsSearch };
+module.exports = { XHS_PAGE_TOOLS, XhsNavigationError, isXhsSearchPage, isSearchTransition, isNoteTransition, openXhsPage };
